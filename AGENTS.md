@@ -250,13 +250,15 @@ docs/                     user and contributor documentation
   via `VoiceAssistantConfigurationRequest` / `VoiceAssistantSetConfiguration`),
   and every entity hassmic lists: selects, numbers, switches, buttons, lights,
   the media player, timers and the firmware update. A gap against Home
-  Assistant is a missing feature, not a design choice. Track it and close it.
+  Assistant is a missing feature, not a design choice. The gaps and the plan
+  to close them are in [docs/home-assistant-parity.md](docs/home-assistant-parity.md).
 - **The boundary: only what Home Assistant can do.** The app may send a message
   that changes the Echo only if Home Assistant sends the same message to hassmic
   over the ESPHome native API. Everything else stays outside the app:
-  hassmic's settings page and its HTTP API (`:28931`), unlocking adb through the
-  update port (`:28929`), `hassmic.conf`, files on the Echo, downloading or
-  copying wake-word models, and clearing or rotating a key.
+  hassmic's settings page and its HTTP API (`:28931`), adb (the update port
+  `:28929` and the adb Wi-Fi switch, which hassmic keeps off Home Assistant's
+  list), `hassmic.conf`, files on the Echo, downloading or copying wake-word
+  models, and clearing or rotating a key.
 - **Ask the Echo, don't hard-code it.** Build the controls from what the Echo
   reports on each connect (`ListEntities*`, `VoiceAssistantConfigurationResponse`,
   `DeviceInfo`), as Home Assistant does, so a new hassmic entity shows up
@@ -279,8 +281,8 @@ docs/                     user and contributor documentation
   list as the UI.
 - **Risky actions ask first in the UI.** Before sending, the UI names the
   effect and asks for confirmation for anything that restarts the Echo,
-  installs firmware, or opens a root shell (restart button, update install,
-  the adb Wi-Fi switch).
+  installs firmware or wipes it (restart button, update install, factory
+  reset).
 - **Tests use FakeEcho, never the real Echo.** Teach `FakeEcho` every entity
   and write it handles, and test there. Trying a write on the real Echo is the
   owner's call (see Rules).
