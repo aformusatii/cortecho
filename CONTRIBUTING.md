@@ -64,8 +64,11 @@ that file is environment-only.
 
 Check hassmic's `proto_esphome.c` first; the code wins over documentation. Add
 the message to `messages.ts`, handle it in the client or pipeline, teach
-`FakeEcho` to send it, and cover it in `voice-pipeline.test.ts`. Device-admin
-messages are out of scope: Cortecho must never change the Echo's configuration.
+`FakeEcho` to send it, and cover it in `voice-pipeline.test.ts`. Cortecho takes
+Home Assistant's place for the Echo: it should cover everything Home Assistant's
+ESPHome integration does (wake word selects, entities, pairing). A message that
+changes the Echo is in scope only if Home Assistant sends it too, and only when
+the owner acts. See "Home Assistant parity" in [AGENTS.md](AGENTS.md).
 
 ## Conventions
 

@@ -10,6 +10,11 @@ text-to-speech → a WAV URL the Echo downloads and plays. It also answers the
 Echo's time requests, asks follow-up questions without the wake word, and makes
 announcements (`/api/say`). One process serves several Echos.
 
+**Cortecho takes Home Assistant's place for the Echo.** Everything Home
+Assistant's ESPHome integration can do with an Echo running hassmic, Cortecho
+must cover too, and nothing beyond it. See
+[Home Assistant parity](#home-assistant-parity-the-goal-and-the-boundary).
+
 Read [README.md](README.md) for the user-facing overview and [docs/](docs/) for
 the protocol, configuration, deployment and Echo procedures.
 
@@ -178,8 +183,9 @@ docs/                     user and contributor documentation
   handle it in `EsphomeClient.handleMessage` (link-level) or emit it to
   `VoicePipeline` (voice); the `DeviceManager` handles identity (`device-info`).
   Teach `FakeEcho` to send/answer it, and cover it in `voice-pipeline.test.ts`.
-  Check hassmic's `proto_esphome.c` first (the code wins over docs), and keep
-  device-admin messages out (see Rules).
+  Check hassmic's `proto_esphome.c` first (the code wins over docs). A message
+  that changes the Echo is in scope only if Home Assistant sends it too (see
+  Home Assistant parity).
 - **New HTTP endpoint:** schema in `packages/shared/src/voice.schema.ts` (or
   `device.schema.ts`), route in `features/voice/voice.routes.ts` or
   `features/devices/devices.routes.ts` (or a new `features/<name>/`),
@@ -235,6 +241,50 @@ docs/                     user and contributor documentation
 - **The URL policy is checked on save and on every connect** (HTTPS, LAN-only
   plain HTTP, no link-local/metadata, no Echo ports, DNS resolved).
 
+## Home Assistant parity (the goal and the boundary)
+
+- **The goal: cover everything Home Assistant covers.** Whatever Home
+  Assistant's ESPHome integration offers for an Echo running hassmic, Cortecho
+  must offer too. That includes adoption and encryption (pairing), the voice
+  assistant and announcements, the wake word selects ("Wake word", "Wake word 2"
+  via `VoiceAssistantConfigurationRequest` / `VoiceAssistantSetConfiguration`),
+  and every entity hassmic lists: selects, numbers, switches, buttons, lights,
+  the media player, timers and the firmware update. A gap against Home
+  Assistant is a missing feature, not a design choice. Track it and close it.
+- **The boundary: only what Home Assistant can do.** The app may send a message
+  that changes the Echo only if Home Assistant sends the same message to hassmic
+  over the ESPHome native API. Everything else stays outside the app:
+  hassmic's settings page and its HTTP API (`:28931`), unlocking adb through the
+  update port (`:28929`), `hassmic.conf`, files on the Echo, downloading or
+  copying wake-word models, and clearing or rotating a key.
+- **Ask the Echo, don't hard-code it.** Build the controls from what the Echo
+  reports on each connect (`ListEntities*`, `VoiceAssistantConfigurationResponse`,
+  `DeviceInfo`), as Home Assistant does, so a new hassmic entity shows up
+  without a guess. hassmic's `proto_esphome.c` is the reference (the code wins
+  over the docs).
+- **A write is a person's action.** A change is sent only when someone asks
+  for it: the owner in the UI or the HTTP API, or someone speaking to an Echo
+  (voice control, below). It is never sent on connect, at startup, by a
+  migration or an import, or as a side effect of something else. One
+  connection per Echo still holds: writes go through that Echo's existing link
+  (the `DeviceManager`), never a second client.
+- **Voice control is in scope, as with Home Assistant's Assist.** The voice
+  agent can control the Echos' entities by voice ("turn on do not disturb",
+  "set the volume to 5", timers), as Assist controls exposed entities. The
+  owner chooses per entity what the agent may control (Home Assistant's
+  "Expose" list). The defaults follow Home Assistant's: lights, switches,
+  the media player and similar entities are exposed; buttons and the
+  firmware update are not, until the owner exposes them. The agent sees and
+  controls only exposed entities, through a tool built from the same entity
+  list as the UI.
+- **Risky actions ask first in the UI.** Before sending, the UI names the
+  effect and asks for confirmation for anything that restarts the Echo,
+  installs firmware, or opens a root shell (restart button, update install,
+  the adb Wi-Fi switch).
+- **Tests use FakeEcho, never the real Echo.** Teach `FakeEcho` every entity
+  and write it handles, and test there. Trying a write on the real Echo is the
+  owner's call (see Rules).
+
 ## Protocol invariants (do not break)
 
 - Each Echo is the server; open **exactly one** connection **per Echo** and
@@ -271,10 +321,9 @@ docs/                     user and contributor documentation
 - `GetTimeResponse.epoch_seconds` is a fixed32; hassmic sets its clock from
   it **only** over the keyed (Noise) link. Encrypted messages we send stay
   under 8 KiB (hassmic drops larger ones).
-- Never send device-admin messages (update install, adb switch, reset/restart
-  buttons, settings writes) from the app.
-- **`SetKey` is the one exception, and only to adopt an Echo**, as Home
-  Assistant does: the app sends `NoiseEncryptionSetKeyRequest` with a new
+- Messages that change the Echo follow Home Assistant parity (above): only
+  what Home Assistant also sends, and only on an owner action.
+- **`SetKey` only to adopt an Echo**, as Home Assistant does: the app sends `NoiseEncryptionSetKeyRequest` with a new
   random key only to an Echo that has **no key yet**, over a zero-PSK Noise
   link (never plaintext), only when the owner adds that Echo in the UI, and
   stores the key before the link restarts with it. Never rotate or clear a key
@@ -304,7 +353,9 @@ docs/                     user and contributor documentation
 - **The Echo is a real device that can be bricked.** Ask the owner before
   anything that changes it (config, reboot, updates). Reading logs/status is
   fine. Follow the device rules in [docs/echo-setup.md](docs/echo-setup.md)
-  and log every command run on it.
+  and log every command run on it. This rule is about you, the agent: the app
+  may change an Echo within Home Assistant parity when the owner asks it to,
+  but you never trigger such a change on the real Echo on your own.
 - **Never expose the Echo's ports** (26053, 28929, 28931, 16700) beyond the
   LAN. Anything public goes through an authenticated reverse proxy.
 - **Check current docs before using a library or OpenAI API** (Context7 MCP).
