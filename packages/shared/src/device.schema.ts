@@ -47,6 +47,8 @@ export const deviceUpdateSchema = z.object({
   apiKey: apiKeyField.nullable().optional(),
   enabled: z.boolean().optional(),
   prompt: promptField.optional(),
+  /** R10: may this Echo ask Cortecho to perform the Home Assistant actions it sends? */
+  allowHomeAssistantActions: z.boolean().optional(),
 });
 export type DeviceUpdate = z.infer<typeof deviceUpdateSchema>;
 
@@ -117,6 +119,8 @@ export type DeviceStatus = {
   prompt: string;
   /** hassmic's node name, learned at the first connect. */
   nodeName: string | null;
+  /** R10: may this Echo ask Cortecho to perform the Home Assistant actions it sends? Off by default. */
+  allowHomeAssistantActions: boolean;
   /** hassmic's DeviceInfo MAC as 12 lower-case hex, learned at the first connect. */
   mac: string | null;
   hasKey: boolean;
@@ -425,8 +429,11 @@ export type EntityExposureResult = {
 };
 
 /**
- * R7: what the voice tool can handle. Sensors are readable with `get`;
- * services and events stay out until their milestone (M7), and secrets never.
+ * R7/R9/R11: what the voice tool can handle. The owner may expose any entity
+ * (strict Home Assistant parity), except secrets. Events are read-only (`get`
+ * returns the last event type). Among services only `drop_in` is
+ * controllable: `arbitration_key` hands a network key around and
+ * `light_ring_leds` takes a per-LED array with no spoken form.
  */
 export const VOICE_EXPOSABLE_ENTITY_TYPES = [
   'switch',
@@ -439,13 +446,21 @@ export const VOICE_EXPOSABLE_ENTITY_TYPES = [
   'sensor',
   'binary_sensor',
   'text_sensor',
+  'event',
+  'service',
 ] as const;
 export type VoiceExposableEntityType = (typeof VOICE_EXPOSABLE_ENTITY_TYPES)[number];
 
+/** The one service the voice tool can call (R11: "drop in on the kitchen"). */
+export const VOICE_CONTROLLABLE_SERVICES = ['drop_in'] as const;
+const VOICE_CONTROLLABLE_SERVICES_SET: ReadonlySet<string> = new Set(VOICE_CONTROLLABLE_SERVICES);
+
 const VOICE_EXPOSABLE: ReadonlySet<EchoEntityType> = new Set(VOICE_EXPOSABLE_ENTITY_TYPES);
 
-export function canExposeEntity(entity: Pick<EchoEntity, 'type' | 'secret'>): boolean {
-  return !entity.secret && VOICE_EXPOSABLE.has(entity.type);
+export function canExposeEntity(entity: Pick<EchoEntity, 'type' | 'secret' | 'objectId'>): boolean {
+  if (entity.secret || !VOICE_EXPOSABLE.has(entity.type)) return false;
+  if (entity.type === 'service') return VOICE_CONTROLLABLE_SERVICES_SET.has(entity.objectId);
+  return true;
 }
 
 /**
@@ -548,3 +563,57 @@ export const timerCommandSchema = z.object({
   seconds: z.number().int().min(TIMER_LIMITS.minSeconds).max(TIMER_LIMITS.maxSeconds).optional(),
 });
 export type TimerCommand = z.infer<typeof timerCommandSchema>;
+
+// ---------------------------------------------------------------------------
+// R9: the Echo's events, recorded in a short in-memory log per Echo (never
+// SQLite). hassmic sends one EVENT message per occurrence; we keep the time we
+// received it, since the message carries no timestamp.
+// ---------------------------------------------------------------------------
+
+export type EchoEventRecord = {
+  /** The ESPHome entity key of the event entity. */
+  key: number;
+  objectId: string;
+  name: string;
+  /** The event type hassmic reported (button: "single", wake word: "computer", ...). */
+  eventType: string;
+  /** When Cortecho received it (ISO 8601). */
+  at: string;
+};
+
+/** GET /api/devices/:id/events: newest first, at most 50. */
+export type EchoEventsDocument = {
+  events: EchoEventRecord[];
+};
+
+// ---------------------------------------------------------------------------
+// R11: services. Drop In calls another Echo; the light ring can be set LED by
+// LED while the per-LED feature is on.
+// ---------------------------------------------------------------------------
+
+/** hassmic's RING_LEDS_MAX. */
+export const RING_LEDS_MAX = 24;
+
+export const dropInSchema = z.object({
+  /** The target Echo's Cortecho name; the manager sends its learned node name. */
+  target: z.string().trim().min(1, 'Name the Echo to call.').max(80),
+});
+export type DropInRequest = z.infer<typeof dropInSchema>;
+
+export type DropInResult = {
+  /** The Cortecho name of the Echo being called. */
+  target: string;
+};
+
+export const ringLedsSchema = z.object({
+  /** One entry per LED from the fill's start: '#rrggbb' or '' for dark. */
+  colors: z
+    .array(z.string().regex(/^(#[0-9a-fA-F]{6})?$/, 'Use #rrggbb or leave it empty.'))
+    .min(1, 'Set at least one LED.')
+    .max(RING_LEDS_MAX, `Set at most ${RING_LEDS_MAX} LEDs.`),
+});
+export type RingLedsSet = z.infer<typeof ringLedsSchema>;
+
+export type RingLedsResult = {
+  sent: true;
+};

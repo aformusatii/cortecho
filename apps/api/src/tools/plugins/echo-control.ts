@@ -19,6 +19,8 @@ export type EchoControlDevices = {
   commandEntity(deviceId: number, key: number, body: EchoEntityCommand): Promise<EchoEntity>;
   wakeWordDocument(deviceId: number): WakeWordDocument;
   setWakeWord(deviceId: number, active: string[]): Promise<WakeWordDocument>;
+  /** R11: call another Echo by its Cortecho name (the manager sends its node name). */
+  dropIn(deviceId: number, targetName: string): { target: string };
 };
 
 /** The owner's Expose list, read from memory only during a turn. */
@@ -49,7 +51,8 @@ type Action =
   | 'unmute'
   | 'stop'
   | 'check_update'
-  | 'install_update';
+  | 'install_update'
+  | 'drop_in';
 
 const ACTIONS: Action[] = [
   'get',
@@ -66,6 +69,7 @@ const ACTIONS: Action[] = [
   'stop',
   'check_update',
   'install_update',
+  'drop_in',
 ];
 
 const PARAMETERS: JsonSchema = {
@@ -83,6 +87,10 @@ const PARAMETERS: JsonSchema = {
     },
     option: { type: 'string', description: 'The select option label.' },
     color: { type: 'string', description: 'The light colour as #rrggbb.' },
+    target: {
+      type: 'string',
+      description: 'For drop_in: the Echo to call, by its name (for example "the kitchen").',
+    },
   },
   required: ['entity', 'action'],
   additionalProperties: false,
@@ -99,6 +107,8 @@ const ACTIONS_BY_TYPE: Record<string, Action[]> = {
   sensor: ['get'],
   binary_sensor: ['get'],
   text_sensor: ['get'],
+  event: ['get'],
+  service: ['get', 'drop_in'],
 };
 
 type WakeSelects = {
@@ -210,8 +220,13 @@ function describeEntity(entity: EchoEntity): string {
       return `- ${entity.objectId} (binary sensor): ${onOff(entity.state)}. Actions: get.`;
     case 'text_sensor':
       return `- ${entity.objectId} (text sensor): "${truncate(entity.state ?? 'unknown', 80)}". Actions: get.`;
+    case 'event':
+      return `- ${entity.objectId} (event "${entity.name}"): last ${entity.state ?? 'none'}. Actions: get.`;
+    case 'service':
+      return `- ${entity.objectId} (service "${entity.name}"): ${entity.description ?? ''}. Actions: ${actions}.`;
     default:
-      return `- ${entity.objectId} (${entity.type}). Actions: get.`;
+      // Every current type is handled above; a future one stays unreadable.
+      return '- an entity type the tool does not know. Actions: get.';
   }
 }
 
@@ -270,6 +285,14 @@ async function handle(
   if (action === 'mute' || action === 'unmute') {
     return setMuted(target, selected, action === 'mute', live, context.devices);
   }
+  if (action === 'drop_in') {
+    if (selected.type !== 'service' || selected.objectId !== 'drop_in') {
+      throw new Error('"drop_in" applies only to the Drop In service.');
+    }
+    const called = resolveEchoName(args.target, context.devices, target.id);
+    const result = context.devices.dropIn(target.id, called.name);
+    return { device: target.name, entity: selected.objectId, calling: result.target };
+  }
 
   const command = commandFor(selected, action, args);
   const confirmed = await context.devices.commandEntity(target.id, selected.key, command);
@@ -323,6 +346,37 @@ function resolveTarget(
   const target = targets.find((candidate) => candidate.id === match.id);
   if (!target) throw new Error(`Nothing on ${match.name} is exposed to voice.`);
   return target;
+}
+
+/**
+ * R11: the Echo a "drop in on the kitchen" request names. It is not required
+ * to expose anything (only the calling Echo's Drop In service is), and the
+ * speaking Echo cannot call itself.
+ */
+function resolveEchoName(raw: unknown, devices: EchoControlDevices, speakingId: number) {
+  const requested = typeof raw === 'string' ? raw.trim() : '';
+  if (!requested) throw new Error('Name the Echo to drop in on, for example "the kitchen".');
+  const folded = fold(requested);
+  const all = devices.listDevices().filter((device) => device.id !== speakingId);
+  const exact = all.filter((device) => fold(device.name) === folded);
+  const matches =
+    exact.length > 0
+      ? exact
+      : all.filter((device) => {
+          const name = fold(device.name);
+          return name.includes(folded) || folded.includes(name);
+        });
+  if (matches.length === 0) {
+    throw new Error(`No Echo named "${requested}". Echos: ${all.map((device) => device.name).join(', ')}.`);
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `Several Echos match "${requested}": ${matches.map((device) => device.name).join(', ')}. Ask which one.`,
+    );
+  }
+  const match = matches[0];
+  if (!match) throw new Error(`No Echo named "${requested}".`);
+  return match;
 }
 
 function selectEntity(
@@ -543,6 +597,10 @@ function entityState(entity: EchoEntity): unknown {
       };
     case 'button':
       return { pressed: true };
+    case 'event':
+      return { lastEvent: entity.state };
+    case 'service':
+      return { callable: true };
     default:
       return { state: null };
   }

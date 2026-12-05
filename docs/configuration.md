@@ -15,6 +15,13 @@ because they are read at different times.
 > SQLite, then ignores them. The app warns at startup about variables that are
 > now ignored. Change them in the UI instead.
 
+One Echo property is a permission rather than a setting: **Allow this Echo to
+perform Home Assistant actions** on the Echo's settings tab. It is off by
+default, stored as `devices.allow_home_assistant_actions`, and read live by
+the link. It gates only the actions Cortecho performs for that Echo (speaking
+a Bluetooth announcement, handing its arbitration key to another Echo); the
+Echo's events are still recorded while it is off.
+
 ## 1. Environment-only
 
 These are read on every start and are deliberately not in the UI yet (the UI

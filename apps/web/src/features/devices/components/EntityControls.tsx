@@ -1,4 +1,5 @@
 import { type DeviceStatus, type EchoEntity, findMuteSwitch } from '@cortecho/shared';
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
@@ -13,10 +14,24 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog.tsx';
 import { Button } from '@/components/ui/button.tsx';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog.tsx';
 import { Input } from '@/components/ui/input.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
-import { useEntityCommand, useInvalidateDeviceStatus } from '../api/entities.queries.ts';
-import { percent } from './entity-format.ts';
+import { devicesQueryOptions } from '../api/devices.queries.ts';
+import {
+  useDropIn,
+  useEntityCommand,
+  useInvalidateDeviceStatus,
+  useSetRingLeds,
+} from '../api/entities.queries.ts';
+import { percent, stateText } from './entity-format.ts';
 
 type CommandMutation = ReturnType<typeof useEntityCommand>;
 
@@ -47,6 +62,17 @@ export function EntityControl({
         <ButtonControl entity={entity} device={device} command={command} onFactoryReset={invalidate} />
       )}
       {entity.type === 'update' && <UpdateControl entity={entity} device={device} command={command} />}
+      {entity.type === 'service' && entity.objectId === 'drop_in' && (
+        <DropInControl device={device} entities={entities} />
+      )}
+      {entity.type === 'service' && entity.objectId === 'light_ring_leds' && (
+        <RingLedsControl entity={entity} device={device} entities={entities} />
+      )}
+      {entity.type === 'service' &&
+        entity.objectId !== 'drop_in' &&
+        entity.objectId !== 'light_ring_leds' && (
+          <span className="text-sm text-muted-foreground">{stateText(entity)}</span>
+        )}
       {error && (
         <p role="alert" className="text-right text-xs font-medium text-destructive">
           {error}
@@ -479,6 +505,187 @@ function UpdateControl({
       </div>
       {reason && <p className="text-right text-xs text-muted-foreground">{reason}</p>}
     </div>
+  );
+}
+
+/**
+ * R11: Drop In on another Echo, by its name. The manager sends the target's
+ * node name over this Echo's keyed link; the state shown is the Echo's own
+ * `drop_in`/`drop_in_with` report, never an optimistic one.
+ */
+function DropInControl({ device, entities }: { device: DeviceStatus; entities: EchoEntity[] }) {
+  const devices = useQuery(devicesQueryOptions());
+  const dropIn = useDropIn(device.id);
+  const [target, setTarget] = useState('');
+  const plaintext = device.encryption !== 'noise';
+  const targets = (devices.data ?? []).filter(
+    (candidate) => candidate.id !== device.id && candidate.enabled && candidate.nodeName !== null,
+  );
+  const state = entities.find((candidate) => candidate.objectId === 'drop_in');
+  const peer = entities.find((candidate) => candidate.objectId === 'drop_in_with');
+  const stateLabel =
+    state?.type === 'text_sensor' && state.state
+      ? state.state === 'connected' && peer?.type === 'text_sensor' && peer.state
+        ? `Connected to ${peer.state}`
+        : state.state
+      : 'Idle';
+  const disabled = dropIn.isPending || plaintext || targets.length === 0;
+
+  return (
+    <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:items-end">
+      <p className="text-xs text-muted-foreground" aria-live="polite">
+        {stateLabel}
+      </p>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <select
+          aria-label="Drop In target"
+          className="h-9 min-w-40 rounded-md border bg-background px-2 text-sm disabled:opacity-60"
+          value={target}
+          disabled={dropIn.isPending || plaintext || targets.length === 0}
+          onChange={(event) => setTarget(event.target.value)}
+        >
+          <option value="">{targets.length === 0 ? 'No other Echo' : 'Choose an Echo'}</option>
+          {targets.map((candidate) => (
+            <option key={candidate.id} value={candidate.name}>
+              {candidate.name}
+            </option>
+          ))}
+        </select>
+        <Button
+          type="button"
+          size="sm"
+          disabled={disabled || target === ''}
+          onClick={() =>
+            dropIn.mutate(
+              { target },
+              {
+                onSuccess: (result) => toast.success(`Calling ${result.target}…`),
+                onError: (error) => toast.error(error.message),
+              },
+            )
+          }
+        >
+          {dropIn.isPending ? 'Calling…' : 'Call'}
+        </Button>
+      </div>
+      {plaintext ? (
+        <p className="text-right text-xs text-muted-foreground">
+          Drop In needs the encrypted link. Secure this Echo first.
+        </p>
+      ) : targets.length === 0 ? (
+        <p className="text-right text-xs text-muted-foreground">Add another Echo to call it.</p>
+      ) : null}
+      {dropIn.isError && (
+        <p role="alert" className="text-right text-xs text-destructive">
+          {dropIn.error.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** R11: one colour per LED, from the fill's start; the per-LED feature lists the service. */
+function RingLedsControl({
+  entity,
+  device,
+  entities,
+}: {
+  entity: Extract<EchoEntity, { type: 'service' }>;
+  device: DeviceStatus;
+  entities: EchoEntity[];
+}) {
+  const setLeds = useSetRingLeds(device.id);
+  const rotation = entities.find((candidate) => candidate.objectId === 'light_ring_rotation');
+  const count = rotation?.type === 'number' ? Math.max(1, Math.min(24, Math.round(rotation.max + 1))) : 12;
+  const light = entities.find((candidate) => candidate.objectId === 'light_ring');
+  const initial = light?.type === 'light' && light.state ? rgbHex(light.state) : '#ffffff';
+  const [open, setOpen] = useState(false);
+  const [colors, setColors] = useState<string[]>(() => Array.from({ length: count }, () => initial));
+
+  useEffect(() => {
+    if (open) setColors(Array.from({ length: count }, () => initial));
+  }, [open, count, initial]);
+
+  function apply() {
+    setLeds.mutate(
+      { colors },
+      {
+        onSuccess: () => {
+          setOpen(false);
+          toast.success('Ring colours sent.');
+        },
+        onError: (error) => toast.error(error.message),
+      },
+    );
+  }
+
+  return (
+    <>
+      <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>
+        Set LEDs
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{entity.name}</DialogTitle>
+            <DialogDescription>
+              One colour per LED, from where the fill starts. Dark LEDs stay off.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
+            {colors.map((color, index) => (
+              // LED order is the identity here; the list never reorders.
+              // biome-ignore lint/suspicious/noArrayIndexKey: LED position is the key
+              <div key={index} className="flex flex-col items-center gap-1">
+                <input
+                  type="color"
+                  aria-label={`LED ${index + 1}`}
+                  className="h-9 w-full cursor-pointer rounded border bg-background p-0.5 disabled:opacity-50"
+                  value={color === '' ? '#000000' : color}
+                  disabled={setLeds.isPending}
+                  onChange={(event) =>
+                    setColors((previous) =>
+                      previous.map((value, position) => (position === index ? event.target.value : value)),
+                    )
+                  }
+                />
+                <button
+                  type="button"
+                  aria-label={`LED ${index + 1} dark`}
+                  className="text-[10px] text-muted-foreground underline-offset-2 hover:underline"
+                  disabled={setLeds.isPending}
+                  onClick={() =>
+                    setColors((previous) =>
+                      previous.map((value, position) => (position === index ? '' : value)),
+                    )
+                  }
+                >
+                  Off
+                </button>
+              </div>
+            ))}
+          </div>
+          {setLeds.error && (
+            <p role="alert" className="text-sm text-destructive">
+              {setLeds.error.message}
+            </p>
+          )}
+          <DialogFooter className="flex-wrap">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={setLeds.isPending}
+              onClick={() => setColors(Array.from({ length: count }, () => ''))}
+            >
+              All dark
+            </Button>
+            <Button type="button" disabled={setLeds.isPending} onClick={apply}>
+              {setLeds.isPending ? 'Sending…' : 'Apply'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 

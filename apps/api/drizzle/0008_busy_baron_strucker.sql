@@ -1,0 +1,1 @@
+ALTER TABLE `devices` ADD `allow_home_assistant_actions` integer DEFAULT false NOT NULL;

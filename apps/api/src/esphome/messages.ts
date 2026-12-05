@@ -35,6 +35,14 @@ export const MSG = {
   GET_TIME_REQUEST: 36,
   SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST: 34,
   HOMEASSISTANT_ACTION_REQUEST: 35,
+  /**
+   * R10: hassmic asks us to subscribe (38) or to send one state (39), and our
+   * answer is 40. ESPHome names the two odd ones from the device's side:
+   * 39 is SubscribeHomeAssistantStateResponse, 40 is HomeAssistantStateResponse.
+   */
+  SUBSCRIBE_HOMEASSISTANT_STATES_REQUEST: 38,
+  SUBSCRIBE_HOMEASSISTANT_STATE_RESPONSE: 39,
+  HOMEASSISTANT_STATE_RESPONSE: 40,
   LIST_SERVICE: 41,
   EXECUTE_SERVICE: 42,
   LIST_NUMBER: 49,
@@ -331,6 +339,82 @@ export function decodeAnnounceFinished(data: Buffer): { success: boolean } {
 
 export function decodeSetKeyResponse(data: Buffer): { success: boolean } {
   return { success: new ProtoMessage(data).bool(1) };
+}
+
+// ---------------------------------------------------------------------------
+// R10: Home Assistant actions and state requests (hassmic's arb.c, bt_ask,
+// arb_scan). HomeassistantActionRequest is ESPHome's
+// HomeassistantServiceResponse: field 1 service, 2 data, 3 data_template,
+// 4 variables, 5 is_event. 39 asks for one state (entity_id 1, once 3); 40
+// answers it (entity_id 1, state 2, attributes 3).
+// ---------------------------------------------------------------------------
+
+export type HomeAssistantAction = {
+  service: string;
+  data: Record<string, string>;
+  dataTemplate: Record<string, string>;
+  variables: Record<string, string>;
+  isEvent: boolean;
+};
+
+function serviceMap(field: Buffer[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const item of field) {
+    const kv = new ProtoMessage(item);
+    out[kv.string(1)] = kv.string(2);
+  }
+  return out;
+}
+
+export function decodeHomeAssistantAction(data: Buffer): HomeAssistantAction {
+  const m = new ProtoMessage(data);
+  return {
+    service: m.string(1),
+    data: serviceMap(m.repeated(2)),
+    dataTemplate: serviceMap(m.repeated(3)),
+    variables: serviceMap(m.repeated(4)),
+    isEvent: m.bool(5),
+  };
+}
+
+/** The Echo half (FakeEcho): a service request, and the event flag. */
+export function encodeHomeAssistantAction(action: Partial<HomeAssistantAction>): Buffer {
+  const w = new ProtoWriter().string(1, action.service ?? '');
+  for (const [key, value] of Object.entries(action.data ?? {})) {
+    w.message(2, new ProtoWriter().string(1, key).string(2, value).finish());
+  }
+  for (const [key, value] of Object.entries(action.dataTemplate ?? {})) {
+    w.message(3, new ProtoWriter().string(1, key).string(2, value).finish());
+  }
+  for (const [key, value] of Object.entries(action.variables ?? {})) {
+    w.message(4, new ProtoWriter().string(1, key).string(2, value).finish());
+  }
+  if (action.isEvent) w.uint(5, 1);
+  return w.finish();
+}
+
+export type HomeAssistantStateRequest = { entityId: string; once: boolean };
+
+export function decodeHomeAssistantStateRequest(data: Buffer): HomeAssistantStateRequest {
+  const m = new ProtoMessage(data);
+  return { entityId: m.string(1), once: m.bool(3) };
+}
+
+/** The Echo half: "send me this state once" (39), as hassmic's arb_request does. */
+export function encodeHomeAssistantStateRequest(request: HomeAssistantStateRequest): Buffer {
+  return new ProtoWriter().string(1, request.entityId).bool(3, request.once).finish();
+}
+
+export type HomeAssistantState = { entityId: string; state: string };
+
+/** Our answer (40). hassmic ignores an attributes map (field 3), so it is omitted. */
+export function encodeHomeAssistantState(state: HomeAssistantState): Buffer {
+  return new ProtoWriter().string(1, state.entityId).string(2, state.state).finish();
+}
+
+export function decodeHomeAssistantState(data: Buffer): HomeAssistantState {
+  const m = new ProtoMessage(data);
+  return { entityId: m.string(1), state: m.string(2) };
 }
 
 // ---------------------------------------------------------------------------

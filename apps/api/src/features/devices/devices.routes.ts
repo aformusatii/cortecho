@@ -5,10 +5,12 @@ import {
   deviceProbeSchema,
   deviceSettingsPatchSchema,
   deviceUpdateSchema,
+  dropInSchema,
   echoEntityCommandSchema,
   entityExposureSchema,
   type InstructionsDocument,
   isSecretSetting,
+  ringLedsSchema,
   timerCommandSchema,
   timerStartSchema,
   wakeWordSetSchema,
@@ -140,6 +142,10 @@ export function createDevicesRoutes(runtime: VoiceRuntime) {
           });
           if (!after) throw new AppError(404, 'NOT_FOUND', `No device #${id}.`);
           await manager.update(before, after);
+          // R10: the allow switch is a device permission, not a link change.
+          if (body.allowHomeAssistantActions !== undefined) {
+            return c.json(manager.setAllowHomeAssistantActions(id, body.allowHomeAssistantActions));
+          }
           return c.json(manager.status(after));
         } catch (error) {
           throw toAppError(error);
@@ -210,6 +216,30 @@ export function createDevicesRoutes(runtime: VoiceRuntime) {
           if (error instanceof NoReportedDeviceError) throw new AppError(409, 'CONFLICT', error.message);
           throw error;
         }
+      })
+
+      // R9: the Echo's recent event entities, with their receipt times.
+      .get('/devices/:id/events', (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        return c.json(manager.eventsDocument(id));
+      })
+
+      // R11: Drop In on another Echo, by its Cortecho name (the manager sends
+      // the target's learned node name). The calling Echo's link must be keyed.
+      .post('/devices/:id/drop-in', validate('json', dropInSchema), (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const { target } = c.req.valid('json');
+        return c.json(manager.dropIn(id, target));
+      })
+
+      // R11: set the ring LED by LED while the per-LED feature is on.
+      .post('/devices/:id/ring-leds', validate('json', ringLedsSchema), (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const { colors } = c.req.valid('json');
+        return c.json(manager.setRingLeds(id, colors));
       })
 
       // R1: the Echo's entity list and latest states (from memory, never SQLite).

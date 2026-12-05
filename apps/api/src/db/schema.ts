@@ -28,6 +28,14 @@ export const devices = sqliteTable(
     /** hassmic's node name, learned at the first connect; a different name later = another device. */
     nodeName: text('node_name'),
     /**
+     * R10: may this Echo ask Home Assistant (Cortecho) to perform actions it
+     * sends (announce a Bluetooth message, hand over an arbitration key)?
+     * Off by default; events such as tag scans are still recorded.
+     */
+    allowHomeAssistantActions: integer('allow_home_assistant_actions', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    /**
      * The Echo's MAC as 12 lower-case hex, learned from DeviceInfo at the first
      * connect. Identity across DHCP changes (spec §1.2 S3); a different MAC on a
      * row that has one is the `unexpected-device` problem. Unique when not null

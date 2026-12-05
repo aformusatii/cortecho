@@ -17,6 +17,7 @@ const WRITABLE = new Set<EchoEntity['type']>([
   'media_player',
   'button',
   'update',
+  'service',
 ]);
 
 /** One entity: its label, a control when it is writable, otherwise its state. */

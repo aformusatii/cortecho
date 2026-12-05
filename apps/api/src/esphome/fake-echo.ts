@@ -14,6 +14,7 @@ import {
 import {
   decodeAnnounceRequest,
   decodeGetTimeResponse,
+  decodeHomeAssistantState,
   decodeSubscribeVoiceAssistant,
   decodeVoiceAssistantEvent,
   decodeVoiceAssistantResponse,
@@ -23,9 +24,13 @@ import {
   encodeDeviceInfo,
   encodeEmpty,
   encodeHelloResponse,
+  encodeHomeAssistantAction,
+  encodeHomeAssistantStateRequest,
   encodeVoiceAssistantAudio,
   encodeVoiceAssistantConfiguration,
   encodeVoiceAssistantRequest,
+  type HomeAssistantAction,
+  type HomeAssistantState,
   MSG,
   VA_EVENT,
   VA_EVENT_NAMES,
@@ -224,6 +229,9 @@ type Connection = {
   socket: net.Socket;
   codec: MessageCodec | null;
   keyed: boolean;
+  /** R10: subscribed to Home Assistant actions (34) / state requests (38). */
+  actions: boolean;
+  haStates: boolean;
 };
 
 export class FakeEcho extends EventEmitter<FakeEchoEvents> {
@@ -297,6 +305,11 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
   readonly announcements: { mediaId: string; text: string; success: boolean }[] = [];
   /** hassmic-style log lines, in order (F23). */
   readonly echoLog: string[] = [];
+  /** R10: what the app answered to our state requests (entity id and state), in order. */
+  readonly homeAssistantStates: HomeAssistantState[] = [];
+  /** R10: has any connection subscribed to actions (34) / state requests (38)? */
+  haActionsSubscribed = false;
+  haStatesSubscribed = false;
   /** VA events that arrived for a run after it was aborted (hassmic drops them; should stay 0). */
   eventsAfterAbort = 0;
   /** Error sounds played (any ERROR code but the quiet ones, or a refused run). */
@@ -556,6 +569,54 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
     return true;
   }
 
+  /** R9: one event occurrence (button, wake word, sound, Drop In result). */
+  emitEvent(objectId: string, eventType: string): boolean {
+    const entity = this.entities.setByObjectId(objectId, eventType);
+    if (entity?.type !== 'event') return false;
+    for (const message of this.entities.stateMessages([entity])) this.broadcastState(message);
+    return true;
+  }
+
+  /**
+   * R10: hassmic asks its client (Home Assistant) to run an action, e.g.
+   * `assist_satellite.announce` or `esphome.<node>_arbitration_key`. Only a
+   * connection that subscribed (34) receives it, as in hassmic.
+   */
+  sendHomeAssistantAction(action: Partial<HomeAssistantAction>): boolean {
+    const payload = encodeHomeAssistantAction(action);
+    let sent = false;
+    for (const conn of this.connections) {
+      if (!conn.actions || conn.socket.destroyed) continue;
+      this.sendTo(conn, MSG.HOMEASSISTANT_ACTION_REQUEST, payload);
+      sent = true;
+    }
+    return sent;
+  }
+
+  /** R10: `arb_request` — ask for one state once; only a subscriber gets an answer. */
+  requestHomeAssistantState(entityId: string): boolean {
+    let sent = false;
+    for (const conn of this.connections) {
+      if (!conn.haStates || conn.socket.destroyed) continue;
+      this.sendTo(
+        conn,
+        MSG.SUBSCRIBE_HOMEASSISTANT_STATE_RESPONSE,
+        encodeHomeAssistantStateRequest({ entityId, once: true }),
+      );
+      sent = true;
+    }
+    return sent;
+  }
+
+  /** R10: report our arbitration tag as scanned (an event; no permission needed). */
+  scanTag(tagId: string): boolean {
+    return this.sendHomeAssistantAction({
+      service: 'esphome.tag_scanned',
+      data: { tag_id: tagId },
+      isEvent: true,
+    });
+  }
+
   // -------------------------------------------------------------------------
   // R8: Assist timers. hassmic keeps the running table and the ring; the app
   // owns the timers and sends the events. The entity states below are the ones
@@ -609,6 +670,18 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
     }
     if (this.ringingTimers.length >= 4) this.ringingTimers.shift();
     this.ringingTimers.push(ringing);
+  }
+
+  /** `end_drop_in`: the call, a ringing one or one going out ends. */
+  private endDropIn(): void {
+    this.log('drop in: ended');
+    for (const [objectId, state] of [
+      ['drop_in', 'idle'],
+      ['drop_in_with', ''],
+    ] as const) {
+      const entity = this.entities.setTextState(objectId, state);
+      if (entity) this.broadcastEntity(entity);
+    }
   }
 
   /** core_alarm_stop: the button, the media player's stop or a stop word. */
@@ -698,6 +771,7 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
     this.aborted = false;
     this.wakeWordSetRequests.length = 0;
     this.timerEvents.length = 0;
+    this.homeAssistantStates.length = 0;
   }
 
   /** Waits for the first VA event of `type` at or after index `from`. */
@@ -933,7 +1007,7 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
       socket.destroy(); // hassmic: MAX_CLIENTS
       return;
     }
-    const conn: Connection = { socket, codec: null, keyed: false };
+    const conn: Connection = { socket, codec: null, keyed: false, actions: false, haStates: false };
     this.connections.add(conn);
     this.connectionsAccepted += 1;
     this.maxOpenConnections = Math.max(this.maxOpenConnections, this.connections.size);
@@ -1074,6 +1148,19 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
         this.sendTo(conn, MSG.DISCONNECT_RESPONSE, encodeEmpty());
         conn.socket.end();
         return;
+      case MSG.SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST:
+        conn.actions = true;
+        this.haActionsSubscribed = true;
+        this.log('home assistant: actions subscribed');
+        return;
+      case MSG.SUBSCRIBE_HOMEASSISTANT_STATES_REQUEST:
+        conn.haStates = true;
+        this.haStatesSubscribed = true;
+        this.log('home assistant: states subscribed');
+        return;
+      case MSG.HOMEASSISTANT_STATE_RESPONSE:
+        this.homeAssistantStates.push(decodeHomeAssistantState(payload));
+        return;
       case MSG.SUBSCRIBE_VOICE_ASSISTANT_REQUEST: {
         const { subscribe } = decodeSubscribeVoiceAssistant(payload);
         if (subscribe && this.va && this.va !== conn) {
@@ -1157,12 +1244,18 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
             this.reboot();
           } else if (command.key === HASSMIC_KEY.TIMER_STOP) {
             this.clearTimerRing();
+          } else if (command.key === HASSMIC_KEY.DROPIN_END) {
+            this.endDropIn();
           }
           return;
         }
         // hassmic's on_mp_command: the media player's stop also ends a ring.
         if (command.type === 'media_player' && command.command === 'stop') this.clearTimerRing();
         for (const entity of this.entities.applyCommand(command)) this.broadcastEntity(entity);
+        // R11: a call this Echo made reports its result as an event, as hassmic does.
+        if (command.type === 'service' && command.key === HASSMIC_KEY.DROPIN_SERVICE) {
+          this.emitEvent('drop_in_result', 'connected');
+        }
         return;
       }
       case MSG.NOISE_ENCRYPTION_SET_KEY_REQUEST: {

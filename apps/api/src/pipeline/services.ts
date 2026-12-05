@@ -45,6 +45,8 @@ export type AgentContext = {
   deviceId?: number | null;
   /** The turn deadline (voice) for clamping connector timeouts. */
   deadlineAtMs?: number | null;
+  /** R9: the Echo reported that this request was whispered. */
+  whispered?: boolean;
 };
 
 export type Agent = {

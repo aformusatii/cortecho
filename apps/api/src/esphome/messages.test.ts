@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  decodeHomeAssistantAction,
+  decodeHomeAssistantState,
+  decodeHomeAssistantStateRequest,
   decodeVoiceAssistantConfiguration,
   decodeVoiceAssistantSetConfiguration,
   decodeVoiceAssistantTimerEvent,
@@ -9,6 +12,9 @@ import {
   encodeGetTimeResponse,
   encodeHelloRequest,
   encodeHelloResponse,
+  encodeHomeAssistantAction,
+  encodeHomeAssistantState,
+  encodeHomeAssistantStateRequest,
   encodeSetKeyRequest,
   encodeSubscribeVoiceAssistant,
   encodeVoiceAssistantAudio,
@@ -61,6 +67,11 @@ describe('message ids (proto_esphome.c enum, line 97)', () => {
     ['LIGHT_COMMAND', 32],
     ['SWITCH_COMMAND', 33],
     ['GET_TIME_REQUEST', 36],
+    ['SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST', 34],
+    ['HOMEASSISTANT_ACTION_REQUEST', 35],
+    ['SUBSCRIBE_HOMEASSISTANT_STATES_REQUEST', 38],
+    ['SUBSCRIBE_HOMEASSISTANT_STATE_RESPONSE', 39],
+    ['HOMEASSISTANT_STATE_RESPONSE', 40],
     ['LIST_SERVICE', 41],
     ['EXECUTE_SERVICE', 42],
     ['LIST_NUMBER', 49],
@@ -293,6 +304,58 @@ describe('field numbers (proto_esphome.c send_* / encode functions)', () => {
       totalSeconds: 90,
       remainingSeconds: 60,
       active: false,
+    });
+  });
+});
+
+describe('R10 Home Assistant actions and state requests (proto_esphome.c)', () => {
+  it('HomeassistantServiceResponse: service, data, data_template, is_event', () => {
+    const encoded = encodeHomeAssistantAction({
+      service: 'assist_satellite.announce',
+      data: { message: 'Dinner is ready' },
+      dataTemplate: { entity_id: 'assist_satellite.kitchen', preannounce: '{{ false }}' },
+      isEvent: false,
+    });
+    expect(fieldsOf(encoded)).toEqual([1, 2, 3]);
+    expect(decodeHomeAssistantAction(encoded)).toEqual({
+      service: 'assist_satellite.announce',
+      data: { message: 'Dinner is ready' },
+      dataTemplate: { entity_id: 'assist_satellite.kitchen', preannounce: '{{ false }}' },
+      variables: {},
+      isEvent: false,
+    });
+
+    const tag = encodeHomeAssistantAction({
+      service: 'esphome.tag_scanned',
+      data: { tag_id: 'hassmic_abc' },
+      isEvent: true,
+    });
+    expect(fieldsOf(tag)).toEqual([1, 2, 5]);
+    expect(decodeHomeAssistantAction(tag)).toMatchObject({
+      service: 'esphome.tag_scanned',
+      data: { tag_id: 'hassmic_abc' },
+      isEvent: true,
+    });
+  });
+
+  it('SubscribeHomeAssistantStateResponse (39): entity id and once', () => {
+    const encoded = encodeHomeAssistantStateRequest({ entityId: 'tag.hassmic_abc', once: true });
+    expect(fieldsOf(encoded)).toEqual([1, 3]);
+    expect(decodeHomeAssistantStateRequest(encoded)).toEqual({
+      entityId: 'tag.hassmic_abc',
+      once: true,
+    });
+  });
+
+  it('HomeAssistantStateResponse (40): entity id and state, no attributes', () => {
+    const encoded = encodeHomeAssistantState({
+      entityId: 'tag.hassmic_abc',
+      state: '2026-12-05T12:00:00.000Z',
+    });
+    expect(fieldsOf(encoded)).toEqual([1, 2]);
+    expect(decodeHomeAssistantState(encoded)).toEqual({
+      entityId: 'tag.hassmic_abc',
+      state: '2026-12-05T12:00:00.000Z',
     });
   });
 });

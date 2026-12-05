@@ -30,8 +30,18 @@ test.describe('Echo settings', () => {
     await expect(page.getByRole('heading', { name: 'Study', level: 1 })).toBeVisible();
     await expect(page.getByRole('tab', { name: 'Echo settings' })).toBeVisible();
 
-    // All six hassmic areas plus the catch-all, in that order.
-    for (const group of ['Sound and media', 'Lights', 'Timers', 'Bluetooth', 'Drop In', 'System', 'Other']) {
+    // All hassmic areas in that order (Other is the catch-all and stays empty here).
+    for (const group of [
+      'Sound and media',
+      'Lights',
+      'Timers',
+      'Buttons and sounds',
+      'Bluetooth',
+      'Drop In',
+      'Multi-Echo',
+      'Experimental',
+      'System',
+    ]) {
       await expect(page.getByRole('region', { name: group, exact: true })).toBeVisible({ timeout: 15_000 });
     }
     const sound = page.getByRole('region', { name: 'Sound and media' });

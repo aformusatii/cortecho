@@ -203,6 +203,8 @@ export class FakeEntities {
   readonly buttonPresses: number[] = [];
   /** Media URLs the app asked the Echo to play (for tests). */
   readonly mediaUrls: string[] = [];
+  /** R11: the last colours sent to `light_ring_leds` (for tests). */
+  ringLedColors: string[] = [];
 
   constructor(options: FakeEntitiesOptions = {}) {
     this.options = options;
@@ -216,6 +218,7 @@ export class FakeEntities {
     this.serviceCalls.length = 0;
     this.buttonPresses.length = 0;
     this.mediaUrls.length = 0;
+    this.ringLedColors = [];
   }
 
   get(key: number): EchoEntity | null {
@@ -316,10 +319,52 @@ export class FakeEntities {
             : { ...current, inProgress: false };
         return [entity];
       }
-      case 'service':
+      case 'service': {
         this.serviceCalls.push({ key: command.key, args: command.args });
+        // R11: the two services with a visible effect in the simulator.
+        if (command.key === HASSMIC_KEY.DROPIN_SERVICE) {
+          const target = command.args.find((arg) => arg.kind === 'string');
+          const changed: EchoEntity[] = [];
+          const peer = this.setTextState('drop_in_with', target?.kind === 'string' ? target.value : '');
+          const state = this.setTextState('drop_in', 'connected');
+          if (peer) changed.push(peer);
+          if (state) changed.push(state);
+          return changed;
+        }
+        if (command.key === HASSMIC_KEY.RING_LEDS) {
+          const colors = command.args.find((arg) => arg.kind === 'string_array');
+          this.ringLedColors = colors?.kind === 'string_array' ? [...colors.values] : [];
+          const light = this.findByObjectId('light_ring');
+          if (light?.type === 'light' && light.state) {
+            light.state = { ...light.state, on: true };
+            return [light];
+          }
+          return [];
+        }
+        if (command.key === HASSMIC_KEY.ARB_SERVICE) {
+          const peers = this.findByObjectId('arbitration_peers');
+          if (peers?.type === 'sensor') {
+            peers.state = (peers.state ?? 0) + 1;
+            return [peers];
+          }
+        }
         return [];
+      }
     }
+  }
+
+  /**
+   * R11: `drop_in` is both a service and a text sensor, so a lookup by object id
+   * alone finds the wrong one. Set the text sensor explicitly.
+   */
+  setTextState(objectId: string, state: string | null): Entity<'text_sensor'> | null {
+    for (const entity of this.entities.values()) {
+      if (entity.objectId === objectId && entity.type === 'text_sensor') {
+        entity.state = state;
+        return entity;
+      }
+    }
+    return null;
   }
 
   /** The e2e control server's knob, so a test can prove live state polling. */

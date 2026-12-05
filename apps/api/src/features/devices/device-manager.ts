@@ -3,15 +3,18 @@ import type {
   ApiErrorCode,
   DeviceKind,
   DeviceStatus,
+  DropInResult,
   EchoEntitiesDocument,
   EchoEntity,
   EchoEntityCommand,
+  EchoEventsDocument,
   EchoProbeFailure,
   EchoProbeResult,
   EchoProblem,
   EchoTimer,
   EchoTimersDocument,
   EntityExposureResult,
+  RingLedsResult,
   TimerCommand,
   TimerStart,
   WakeWordDocument,
@@ -26,6 +29,8 @@ import type { EntityCommand } from '../../esphome/entity-messages.ts';
 import { normalizeMac } from '../../esphome/mac.ts';
 import {
   type DeviceInfo,
+  type HomeAssistantAction,
+  type HomeAssistantStateRequest,
   VA_TIMER_EVENT,
   type VoiceAssistantConfiguration,
   type VoiceAssistantTimerEvent,
@@ -43,8 +48,10 @@ import type { SettingsStore } from '../settings/settings-store.ts';
 import type { TimerService, TimerServiceEvent } from '../timers/timer-service.ts';
 import type { TurnsRepository } from '../turns/turns.repository.ts';
 import { type Device, type DevicesRepository, DuplicateDeviceError } from './devices.repository.ts';
+import { EchoEventLog } from './entity-events.ts';
 import type { EntityExposureStore } from './entity-exposures.ts';
 import { EntityStore } from './entity-store.ts';
+import { TagScanStore } from './home-assistant-tags.ts';
 import { checkHost, resolveHost } from './host.ts';
 
 const log = createLogger('devices');
@@ -74,6 +81,8 @@ export type DeviceRuntime = {
   reportedMac: string | null;
   /** The entity list and latest states from this link (never the database). */
   entities: EntityStore;
+  /** R9: the Echo's event entities as they arrived (memory only, bounded). */
+  events: EchoEventLog;
   /** The VoiceAssistantConfigurationResponse from this link. */
   wakeWord: VoiceAssistantConfiguration | null;
   wakeWordLoaded: boolean;
@@ -172,6 +181,8 @@ export class DeviceManager {
    * clicks can never open two connections to one Echo (spec §7.4).
    */
   private readonly setups = new Set<string>();
+  /** R10: tag scan times, shared because one Echo asks for another Echo's tag. */
+  private readonly tags = new TagScanStore();
   private started = false;
 
   constructor(options: DeviceManagerOptions) {
@@ -231,6 +242,11 @@ export class DeviceManager {
       entities: runtime?.entities.publicList() ?? [],
       exposures: this.entityExposures(deviceId),
     };
+  }
+
+  /** R9: the Echo's recent event entities, newest first (memory only). */
+  eventsDocument(deviceId: number): EchoEventsDocument {
+    return { events: this.runtimes.get(deviceId)?.events.list() ?? [] };
   }
 
   /** The effective "Expose to voice" values for every control the store knows. */
@@ -316,6 +332,21 @@ export class DeviceManager {
       loaded: runtime?.wakeWordLoaded ?? false,
       webUiAddress: address,
     };
+  }
+
+  /**
+   * R10: the per-Echo "Allow the device to perform Home Assistant actions"
+   * switch. It gates only what we perform for the Echo (announce, arbitration
+   * key); its tag-scanned events are recorded either way. The link reads the
+   * row live, so nothing reconnects.
+   */
+  setAllowHomeAssistantActions(deviceId: number, allow: boolean): DeviceStatus {
+    const updated = this.options.repository.setAllowHomeAssistantActions(deviceId, allow);
+    if (!updated) throw new AppError(404, 'NOT_FOUND', `No device #${deviceId}.`);
+    const runtime = this.runtimes.get(deviceId);
+    if (runtime) runtime.device = updated;
+    log.info(`device ${deviceId}: Home Assistant actions ${allow ? 'allowed' : 'refused'}`);
+    return this.status(updated);
   }
 
   /**
@@ -570,6 +601,236 @@ export class DeviceManager {
     });
   }
 
+  // -------------------------------------------------------------------------
+  // R11: Drop In and the light ring LEDs (ExecuteServiceRequest over the
+  // Echo's one link). hassmic accepts Drop In only over the keyed link.
+  // -------------------------------------------------------------------------
+
+  /** Calls another Echo by name: the target's learned node name is what hassmic matches. */
+  dropIn(deviceId: number, targetName: string): DropInResult {
+    const runtime = this.requireServiceEcho(deviceId, 'drop_in', 'This Echo does not offer Drop In.');
+    if (runtime.client.encryption !== 'noise') {
+      throw new AppError(
+        409,
+        'ECHO_ACTION_REFUSED',
+        'Drop In needs the encrypted link. Secure this Echo first.',
+      );
+    }
+    const target = this.resolveEchoByName(targetName);
+    if (target.id === deviceId) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'An Echo cannot drop in on itself.');
+    }
+    if (!target.enabled) {
+      throw new AppError(409, 'ECHO_UNAVAILABLE', `${target.name} is disabled.`);
+    }
+    if (!target.nodeName) {
+      throw new AppError(
+        409,
+        'ECHO_UNAVAILABLE',
+        `${target.name} has not connected yet, so Cortecho does not know its node name.`,
+      );
+    }
+    const service = runtime.entities
+      .list()
+      .find(
+        (entity): entity is Extract<EchoEntity, { type: 'service' }> =>
+          entity.type === 'service' && entity.objectId === 'drop_in',
+      );
+    if (!service) throw new AppError(409, 'ECHO_ACTION_REFUSED', 'This Echo does not offer Drop In.');
+    this.sendEntityCommand(deviceId, {
+      type: 'service',
+      key: service.key,
+      args: [{ kind: 'string', value: target.nodeName }],
+    });
+    log.info(`device ${deviceId}: dropped in on ${target.name}`);
+    return { target: target.name };
+  }
+
+  /** Sets the ring LED by LED (one '#rrggbb' or '' per LED, from the fill's start). */
+  setRingLeds(deviceId: number, colors: string[]): RingLedsResult {
+    const runtime = this.requireServiceEcho(
+      deviceId,
+      'light_ring_leds',
+      'This Echo does not offer per-LED ring colours. Switch the per-LED feature on in its settings.',
+    );
+    if (colors.length === 0) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Set at least one LED.');
+    }
+    if (colors.length > 24) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Set at most 24 LEDs.');
+    }
+    const service = runtime.entities
+      .list()
+      .find(
+        (entity): entity is Extract<EchoEntity, { type: 'service' }> =>
+          entity.type === 'service' && entity.objectId === 'light_ring_leds',
+      );
+    if (!service) {
+      throw new AppError(409, 'ECHO_ACTION_REFUSED', 'This Echo does not offer per-LED ring colours.');
+    }
+    this.sendEntityCommand(deviceId, {
+      type: 'service',
+      key: service.key,
+      args: [{ kind: 'string_array', values: colors }],
+    });
+    return { sent: true };
+  }
+
+  /** A connected Echo that lists one service, or a 409 with the reason. */
+  private requireServiceEcho(deviceId: number, objectId: string, missing: string): DeviceRuntime {
+    const runtime = this.runtimes.get(deviceId);
+    if (!runtime?.device.enabled || !runtime.client.isConnected) {
+      throw new AppError(409, 'ECHO_UNAVAILABLE', 'This Echo is not connected.');
+    }
+    if (!runtime.entities.listed) {
+      throw new AppError(409, 'ECHO_UNAVAILABLE', 'The Echo has not listed its entities yet.');
+    }
+    if (
+      !runtime.entities.list().some((entity) => entity.type === 'service' && entity.objectId === objectId)
+    ) {
+      throw new AppError(409, 'ECHO_ACTION_REFUSED', missing);
+    }
+    return runtime;
+  }
+
+  private resolveEchoByName(name: string): Device {
+    const wanted = name.trim().toLowerCase();
+    const all = this.options.repository.list();
+    const matches = all.filter((device) => device.name.trim().toLowerCase() === wanted);
+    if (matches.length === 0) {
+      throw new AppError(
+        404,
+        'NOT_FOUND',
+        `No Echo named "${name}". Echos: ${all.map((device) => device.name).join(', ') || 'none'}.`,
+      );
+    }
+    const match = matches[0];
+    if (!match) throw new AppError(404, 'NOT_FOUND', `No Echo named "${name}".`);
+    return match;
+  }
+
+  // -------------------------------------------------------------------------
+  // R10: what the Echo asks Home Assistant to do. The allow switch gates the
+  // actions we perform; tag scans are data and are always recorded.
+  // -------------------------------------------------------------------------
+
+  private async onHomeAssistantAction(deviceId: number, action: HomeAssistantAction): Promise<void> {
+    if (action.service === 'esphome.tag_scanned') {
+      const tagId = action.data.tag_id ?? '';
+      if (tagId) this.tags.record(tagId);
+      return;
+    }
+
+    const runtime = this.runtimes.get(deviceId);
+    if (!runtime?.device.enabled) return;
+    if (!runtime.device.allowHomeAssistantActions) {
+      log.debug(`device ${deviceId}: ignoring "${action.service}" (Home Assistant actions are off)`);
+      return;
+    }
+
+    if (action.service === 'assist_satellite.announce') {
+      const message = (action.data.message ?? action.dataTemplate.message ?? '').trim();
+      if (!message) return;
+      await this.announce(deviceId, runtime, message);
+      return;
+    }
+
+    if (action.service.endsWith('_arbitration_key') && action.service.startsWith('esphome.')) {
+      this.handOverArbitrationKey(deviceId, action);
+      return;
+    }
+
+    log.debug(`device ${deviceId}: ignoring Home Assistant action "${action.service}"`);
+  }
+
+  /**
+   * A Bluetooth message: Home Assistant speaks it on the satellite that asked.
+   * hassmic queues one at a time; we give a busy Echo a few seconds, then drop
+   * it rather than talk over a turn the way a chime-less announcement would.
+   */
+  private async announce(deviceId: number, runtime: DeviceRuntime, message: string): Promise<void> {
+    for (let attempt = 0; attempt < 50 && runtime.pipeline.state !== 'idle'; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (runtime.pipeline.state !== 'idle' || !runtime.client.isConnected) {
+      log.debug(`device ${deviceId}: dropped an announcement (${message.length} chars, the Echo is busy)`);
+      return;
+    }
+    try {
+      await runtime.pipeline.say(message);
+      log.info(`device ${deviceId}: announced a Home Assistant message (${message.length} chars)`);
+    } catch (error) {
+      // Never log the message itself: it can be private.
+      log.warn(`device ${deviceId}: the announcement failed: ${errorMessage(error)}`);
+    }
+  }
+
+  /**
+   * `esphome.<node>_arbitration_key`: hand the network key to another Echo we
+   * manage, as Home Assistant's service call would. Only over keyed links; the
+   * key is never logged.
+   */
+  private handOverArbitrationKey(deviceId: number, action: HomeAssistantAction): void {
+    const network = action.data.network ?? '';
+    const key = action.data.key ?? '';
+    if (!network || !key) return;
+    const service = action.service;
+    const wanted = service.slice('esphome.'.length, -'_arbitration_key'.length);
+    if (!wanted) return;
+
+    const target = this.options.repository
+      .list()
+      .find(
+        (device) =>
+          device.id !== deviceId &&
+          device.nodeName !== null &&
+          device.nodeName.replaceAll('-', '_') === wanted,
+      );
+    if (!target) {
+      log.debug(`device ${deviceId}: no managed Echo named "${wanted}" for an arbitration key`);
+      return;
+    }
+    const runtime = this.runtimes.get(target.id);
+    if (!runtime?.device.enabled || !runtime.client.isConnected || runtime.client.encryption !== 'noise') {
+      log.debug(
+        `device ${deviceId}: ${target.name} cannot take an arbitration key (not connected or plaintext)`,
+      );
+      return;
+    }
+    const arb = runtime.entities
+      .list()
+      .find((entity) => entity.type === 'service' && entity.objectId === 'arbitration_key');
+    if (!arb) {
+      log.debug(`device ${deviceId}: ${target.name} does not list arbitration_key`);
+      return;
+    }
+    try {
+      this.sendEntityCommand(target.id, {
+        type: 'service',
+        key: arb.key,
+        args: [
+          { kind: 'string', value: network },
+          { kind: 'string', value: key },
+        ],
+      });
+      log.info(`device ${deviceId}: handed an arbitration key to ${target.name}`);
+    } catch (error) {
+      log.warn(
+        `device ${deviceId}: could not hand the arbitration key to ${target.name}: ${errorMessage(error)}`,
+      );
+    }
+  }
+
+  private onHomeAssistantStateRequest(deviceId: number, request: HomeAssistantStateRequest): void {
+    const runtime = this.runtimes.get(deviceId);
+    if (!runtime?.client.isConnected) return;
+    const state = this.tags.stateForEntity(request.entityId);
+    if (state === null) return;
+    if (!runtime.client.sendHomeAssistantState(request.entityId, state)) {
+      log.debug(`device ${deviceId}: the state answer for ${request.entityId} was dropped`);
+    }
+  }
+
   /** The API body plus the path key, as the internal command type. */
   private entityCommand(entity: EchoEntity, body: EchoEntityCommand): EntityCommand {
     switch (body.type) {
@@ -801,6 +1062,7 @@ export class DeviceManager {
       enabled: device.enabled,
       prompt: device.prompt,
       nodeName: device.nodeName,
+      allowHomeAssistantActions: device.allowHomeAssistantActions,
       mac: device.mac,
       hasKey: device.apiKey !== null,
       state: device.enabled ? (client?.state ?? 'disconnected') : 'disabled',
@@ -1230,6 +1492,12 @@ export class DeviceManager {
         const current = this.runtimes.get(device.id)?.device ?? device;
         return { name: current.name, prompt: current.prompt };
       },
+      // R9: the whisper sensor, read just before the agent runs.
+      whispered: () => {
+        const runtime = this.runtimes.get(device.id);
+        const sensor = runtime?.entities.findByObjectId('last_request_whispered');
+        return sensor?.type === 'binary_sensor' && sensor.state === true;
+      },
       // Without a reply address setting: this machine as the Echo's connection sees it.
       fallbackReplyBaseUrl: () => `http://${client.localAddress ?? '127.0.0.1'}:${env.PORT}`,
       tools,
@@ -1241,14 +1509,24 @@ export class DeviceManager {
       reportedNodeName: null,
       reportedMac: null,
       entities: new EntityStore(),
+      events: new EchoEventLog(),
       wakeWord: null,
       wakeWordLoaded: false,
       pending: new Map(),
     };
 
     client.on('device-info', (info) => this.onDeviceInfo(device.id, info));
+    client.on('home-assistant-action', (action) => {
+      void this.onHomeAssistantAction(device.id, action).catch((error: unknown) => {
+        log.warn(`device ${device.id}: a Home Assistant action failed: ${errorMessage(error)}`);
+      });
+    });
+    client.on('home-assistant-state-request', (request) => {
+      this.onHomeAssistantStateRequest(device.id, request);
+    });
     client.on('connected', () => {
       runtime.entities.reset();
+      runtime.events.clear();
       runtime.wakeWord = null;
       runtime.wakeWordLoaded = false;
       this.rejectPending(runtime, 'This Echo is not connected.');
@@ -1265,6 +1543,18 @@ export class DeviceManager {
     client.on('entity-list-done', () => runtime.entities.markListed());
     client.on('entity-state', (update) => {
       runtime.entities.setState(update);
+      // R9: every event message is one occurrence, even with a repeated type.
+      if (update.type === 'event' && update.state !== null && update.state !== '') {
+        const entity = runtime.entities.get(update.key);
+        if (entity?.type === 'event') {
+          runtime.events.record({
+            key: entity.key,
+            objectId: entity.objectId,
+            name: entity.name,
+            eventType: update.state,
+          });
+        }
+      }
       const waiters = runtime.pending.get(update.key);
       if (!waiters || waiters.size === 0) return;
       const entity = runtime.entities.get(update.key);

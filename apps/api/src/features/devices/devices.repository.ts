@@ -17,6 +17,8 @@ export type Device = {
   overrides: Record<string, unknown>;
   /** hassmic's node name, learned at the first connect. */
   nodeName: string | null;
+  /** R10: may this Echo ask us to perform the Home Assistant actions it sends? Off by default. */
+  allowHomeAssistantActions: boolean;
   /** hassmic's DeviceInfo MAC as 12 lower-case hex, learned at the first connect. */
   mac: string | null;
   createdAt: string;
@@ -69,6 +71,7 @@ export function createDevicesRepository(db: Db) {
       prompt: value.prompt,
       overrides: parseOverrides(value.overrides),
       nodeName: value.nodeName,
+      allowHomeAssistantActions: value.allowHomeAssistantActions,
       mac: value.mac,
       createdAt: value.createdAt,
       updatedAt: value.updatedAt,
@@ -157,6 +160,17 @@ export function createDevicesRepository(db: Db) {
       const updated = db
         .update(devices)
         .set({ overrides: JSON.stringify(overrides), updatedAt: new Date().toISOString() })
+        .where(eq(devices.id, id))
+        .returning()
+        .get();
+      return updated ? row(updated) : null;
+    },
+
+    /** R10: the per-Echo permission; the running link reads it live, so no reconnect. */
+    setAllowHomeAssistantActions(id: number, allow: boolean): Device | null {
+      const updated = db
+        .update(devices)
+        .set({ allowHomeAssistantActions: allow, updatedAt: new Date().toISOString() })
         .where(eq(devices.id, id))
         .returning()
         .get();

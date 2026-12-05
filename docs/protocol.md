@@ -177,6 +177,80 @@ A timer that finishes while the Echo is disconnected is dropped (the Echo
 cannot ring); the service keeps counting while only the link is down, and a
 timer is re-sent only by a later event, never on connect.
 
+## Events and sensors (R9)
+
+hassmic's event entities (`button`, `wake_word`, `sound`, `drop_in_result`)
+arrive as ordinary `EVENT` messages: field 1 the entity key, field 2 the event
+type. Every message is one occurrence, even when the type repeats. Cortecho
+keeps a bounded, in-memory log per Echo (50 entries, newest first) with the
+time it received each one, and shows it on the Echo page. The log is never
+stored in SQLite and never sent to the model; there is no rule engine on it
+(decision D1).
+
+The other read-only entities (`illuminance`, the timer sensors,
+`last_heard`/`last_reply`, `last_request_whispered`, `bluetooth_speaker`,
+`drop_in`/`drop_in_with`, `arbitration_peers`, `wifi_motion`) are part of the
+normal entity list and state stream.
+
+`last_request_whispered` is hassmic's whisper sensor. Its detector scores the
+request as the end of speech arrives, while speech-to-text still runs, so the
+state is already in the entity store when the agent is called. A whispered
+request adds one developer message to the model input ("The user whispered
+this request. Answer quietly, in a whisper, as they did."). It is a message,
+not part of the instructions, so the cached prompt prefix stays the same.
+
+## Echo to Home Assistant actions (R10)
+
+Cortecho takes Home Assistant's place for the Echo's actions. On every connect
+it sends `SubscribeHomeassistantServicesRequest` (34) and
+`SubscribeHomeAssistantStatesRequest` (38), after the voice-assistant
+subscription. Both are registrations, like `VoiceAssistantConfigurationRequest`,
+not writes to the Echo. hassmic then sends `HomeassistantActionRequest` (35:
+`service` field 1, `data` 2, `data_template` 3, `variables` 4, `is_event` 5).
+
+Cortecho handles:
+
+- `assist_satellite.announce` with `message` (Bluetooth messages): speaks the
+  message on the Echo that sent it, as an announcement through the normal TTS
+  and reply-audio path, with no chime (`preannounce` stays empty). A busy Echo
+  gets a few seconds to finish, then the announcement is dropped.
+- `esphome.<node>_arbitration_key` with `network` and `key`: runs the target
+  Echo's `arbitration_key` service with `ExecuteServiceRequest`, in order. The
+  target is looked up by the ESPHome node name (`-` becomes `_`, as Home
+  Assistant names it) among the Echos Cortecho manages; it must be connected
+  and its link keyed. The key is never logged.
+- `esphome.tag_scanned` with `tag_id`: records the tag's scan time. This is an
+  event and needs no permission, so it is recorded even when the owner has the
+  Echo's actions switched off. A later state request
+  (`SubscribeHomeAssistantStateResponse`, 39, `entity_id` 1, `once` 3) for
+  `tag.<tag_id>` is answered with `HomeAssistantStateResponse` (40,
+  `entity_id` 1, `state` 2); unknown tags get no answer, as Home Assistant
+  sends nothing for a missing entity. The time is strictly increasing, because
+  the other Echo's `arb.c` only attests when the state changes.
+
+The per-Echo **Home Assistant actions** switch is off by default. Events are
+always recorded; the switch gates only the actions Cortecho performs for that
+Echo (announce and arbitration key). It is a device property in SQLite, not a
+behaviour setting, and the link reads it live.
+
+## Drop In and the light ring (R11)
+
+- `drop_in` (`ExecuteServiceRequest`, one string arg `target`): calls another
+  Echo of the arbitration network. Cortecho resolves the named managed Echo
+  and sends its learned ESPHome node name, which is what hassmic matches. The
+  calling Echo's link must be keyed (hassmic refuses it otherwise). The target
+  Echo reports the call through `drop_in`/`drop_in_with` and the
+  `drop_in_result` event; `end_drop_in` is the normal button.
+- `light_ring_leds` (`ExecuteServiceRequest`, one string-array arg `colors`,
+  field 9): one `#rrggbb` (or `''` for dark) per LED from the fill's start,
+  up to hassmic's 24. The service exists only while the per-LED feature is on;
+  the page derives the LED count from `light_ring_rotation` (max + 1). The
+  message is far below the 8 KiB encrypted-message limit.
+
+Both are also part of the owner's Expose list: `drop_in` can be exposed to the
+voice tool (default off) and `end_drop_in` is an ordinary button. The internal
+`arbitration_key` service and the per-LED service stay out of voice control.
+
 ## Rules that keep the Echo from hanging
 
 The Echo gives up on its own after more than **30 s in one state**

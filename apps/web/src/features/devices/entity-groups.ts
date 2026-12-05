@@ -2,15 +2,19 @@ import type { EchoEntity, EchoEntityCategory } from '@cortecho/shared';
 
 /**
  * The Echo settings groups from docs/home-assistant-parity.md §2. The media
- * player is shown with the sound controls. Anything unknown or from a later
- * milestone (events, arbitration, Wi-Fi motion) lands in Other, never hidden.
+ * player is shown with the sound controls; R9's events and read-only sensors
+ * have their own groups now, so nothing sits in Other by accident. Anything
+ * unknown lands in Other, never hidden.
  */
 export const ENTITY_GROUP_ORDER = [
   'Sound and media',
   'Lights',
   'Timers',
+  'Buttons and sounds',
   'Bluetooth',
   'Drop In',
+  'Multi-Echo',
+  'Experimental',
   'System',
   'Other',
 ] as const;
@@ -48,6 +52,13 @@ const GROUP_BY_OBJECT_ID: Record<string, EntityGroup> = {
   next_timer_length: 'Timers',
   stop_ringing: 'Timers',
 
+  sound: 'Buttons and sounds',
+  button: 'Buttons and sounds',
+  wake_word: 'Buttons and sounds',
+  last_request_whispered: 'Buttons and sounds',
+  last_heard: 'Buttons and sounds',
+  last_reply: 'Buttons and sounds',
+
   bluetooth_pairing: 'Bluetooth',
   bluetooth_speaker_search: 'Bluetooth',
   play_on_bluetooth_speaker: 'Bluetooth',
@@ -58,6 +69,12 @@ const GROUP_BY_OBJECT_ID: Record<string, EntityGroup> = {
   drop_in_with: 'Drop In',
   end_drop_in: 'Drop In',
   drop_in_result: 'Drop In',
+
+  arbitration_key: 'Multi-Echo',
+  arbitration_peers: 'Multi-Echo',
+
+  wifi_motion: 'Experimental',
+  wifi_motion_sensitivity: 'Experimental',
 
   firmware: 'System',
   identify: 'System',

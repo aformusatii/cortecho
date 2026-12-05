@@ -12,10 +12,14 @@ import {
 } from './framing.ts';
 import {
   decodeDeviceInfo,
+  decodeHomeAssistantAction,
+  decodeHomeAssistantStateRequest,
   decodeVoiceAssistantAudio,
   decodeVoiceAssistantRequest,
   encodeAnnounceRequest,
+  encodeEmpty,
   encodeHelloRequest,
+  encodeHomeAssistantState,
   encodeSetKeyRequest,
   encodeSubscribeVoiceAssistant,
   encodeVoiceAssistantEvent,
@@ -435,6 +439,84 @@ describe('adoption simulation', () => {
       expect(dropped.setKeyRequests).toBe(1);
     } finally {
       await dropped.stop();
+    }
+  });
+});
+
+describe('R9/R10 simulator', () => {
+  it('delivers Home Assistant actions and state requests only to subscribers, and records the answer', async () => {
+    const echo = new FakeEcho();
+    const port = await echo.start();
+    const client = await rawPlaintextClient(port);
+    try {
+      expect(echo.haActionsSubscribed).toBe(false);
+      expect(
+        echo.sendHomeAssistantAction({ service: 'assist_satellite.announce', data: { message: 'Hi' } }),
+      ).toBe(false);
+
+      client.send(MSG.SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST, encodeEmpty());
+      client.send(MSG.SUBSCRIBE_HOMEASSISTANT_STATES_REQUEST, encodeEmpty());
+      await waitUntil(() => echo.haActionsSubscribed && echo.haStatesSubscribed);
+
+      expect(
+        echo.sendHomeAssistantAction({
+          service: 'assist_satellite.announce',
+          data: { message: 'Dinner is ready' },
+          dataTemplate: { entity_id: 'assist_satellite.kitchen' },
+        }),
+      ).toBe(true);
+      await waitUntil(() => client.messages.some((m) => m.type === MSG.HOMEASSISTANT_ACTION_REQUEST));
+      const action = client.messages.filter((m) => m.type === MSG.HOMEASSISTANT_ACTION_REQUEST).at(-1);
+      if (!action) throw new Error('expected an action');
+      expect(decodeHomeAssistantAction(action.payload)).toMatchObject({
+        service: 'assist_satellite.announce',
+        data: { message: 'Dinner is ready' },
+        isEvent: false,
+      });
+
+      expect(echo.requestHomeAssistantState('tag.hassmic_abc')).toBe(true);
+      await waitUntil(() =>
+        client.messages.some((m) => m.type === MSG.SUBSCRIBE_HOMEASSISTANT_STATE_RESPONSE),
+      );
+      const request = client.messages
+        .filter((m) => m.type === MSG.SUBSCRIBE_HOMEASSISTANT_STATE_RESPONSE)
+        .at(-1);
+      if (!request) throw new Error('expected a state request');
+      expect(decodeHomeAssistantStateRequest(request.payload)).toEqual({
+        entityId: 'tag.hassmic_abc',
+        once: true,
+      });
+
+      client.send(
+        MSG.HOMEASSISTANT_STATE_RESPONSE,
+        encodeHomeAssistantState({ entityId: 'tag.hassmic_abc', state: '2026-12-05T12:00:00.000Z' }),
+      );
+      await waitUntil(() => echo.homeAssistantStates.length === 1);
+      expect(echo.homeAssistantStates[0]).toEqual({
+        entityId: 'tag.hassmic_abc',
+        state: '2026-12-05T12:00:00.000Z',
+      });
+    } finally {
+      client.socket.destroy();
+      await echo.stop();
+    }
+  });
+
+  it('emits one event message per occurrence to state subscribers', async () => {
+    const echo = new FakeEcho();
+    const port = await echo.start();
+    const client = await rawPlaintextClient(port);
+    try {
+      client.send(MSG.SUBSCRIBE_STATES, encodeEmpty());
+      // Wait for the initial states, so the subscription is in place.
+      await waitUntil(() => client.messages.some((m) => m.type === MSG.MEDIA_PLAYER_STATE));
+      echo.emitEvent('button', 'single');
+      echo.emitEvent('button', 'double');
+      await waitUntil(() => client.messages.filter((m) => m.type === MSG.EVENT).length >= 2);
+      expect(client.messages.filter((m) => m.type === MSG.EVENT).length).toBe(2);
+    } finally {
+      client.socket.destroy();
+      await echo.stop();
     }
   });
 });

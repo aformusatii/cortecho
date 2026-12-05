@@ -115,3 +115,20 @@ describe('entity commands round trips', () => {
     expect(encodeEntityCommand({ type: 'service', key: 44, args: [] }).type).toBe(MSG.EXECUTE_SERVICE);
   });
 });
+
+describe('R11 encrypted message size', () => {
+  it('keeps a full 24-LED service call far below the 8 KiB hassmic limit', () => {
+    const message = encodeEntityCommand({
+      type: 'service',
+      key: 60,
+      args: [
+        {
+          kind: 'string_array',
+          values: Array.from({ length: 24 }, (_, index) => `#${index.toString(16).padStart(2, '0')}a5f3`),
+        },
+      ],
+    });
+    expect(message.type).toBe(MSG.EXECUTE_SERVICE);
+    expect(message.payload.length).toBeLessThan(8 * 1024);
+  });
+});

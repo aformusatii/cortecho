@@ -90,6 +90,61 @@ const control = createServer((request, response) => {
       .end(JSON.stringify({ presses: echo?.entities.buttonPresses ?? [] }));
     return;
   }
+  // R9: one event occurrence (button, wake word, sound, Drop In result).
+  const eventMatch = /^\/echo\/(\d+)\/event$/.exec(request.url ?? '');
+  if (request.method === 'POST' && eventMatch) {
+    const echo = echoes[Number(eventMatch[1]) - 1];
+    void readJson(request).then((body) => {
+      const { objectId, eventType } = body as { objectId?: string; eventType?: string };
+      const ok =
+        echo !== undefined && typeof objectId === 'string' && typeof eventType === 'string'
+          ? echo.emitEvent(objectId, eventType)
+          : false;
+      response.writeHead(ok ? 204 : 404).end();
+    });
+    return;
+  }
+  // R11: the service calls the app sent (Drop In, ring LEDs, arbitration key).
+  const servicesMatch = /^\/echo\/(\d+)\/services$/.exec(request.url ?? '');
+  if (request.method === 'GET' && servicesMatch) {
+    const echo = echoes[Number(servicesMatch[1]) - 1];
+    response
+      .writeHead(echo ? 200 : 404, { 'Content-Type': 'application/json' })
+      .end(JSON.stringify({ calls: echo?.entities.serviceCalls ?? [] }));
+    return;
+  }
+  // R10: what the Echo asks Home Assistant to do, and the state answers.
+  const actionMatch = /^\/echo\/(\d+)\/action$/.exec(request.url ?? '');
+  if (request.method === 'POST' && actionMatch) {
+    const echo = echoes[Number(actionMatch[1]) - 1];
+    void readJson(request).then((body) => {
+      const action = body as {
+        service?: string;
+        data?: Record<string, string>;
+        dataTemplate?: Record<string, string>;
+        isEvent?: boolean;
+      };
+      const ok =
+        echo !== undefined && typeof action.service === 'string'
+          ? echo.sendHomeAssistantAction({
+              service: action.service,
+              data: action.data ?? {},
+              dataTemplate: action.dataTemplate ?? {},
+              isEvent: action.isEvent ?? false,
+            })
+          : false;
+      response.writeHead(ok ? 204 : 404).end();
+    });
+    return;
+  }
+  const haStatesMatch = /^\/echo\/(\d+)\/ha-states$/.exec(request.url ?? '');
+  if (request.method === 'GET' && haStatesMatch) {
+    const echo = echoes[Number(haStatesMatch[1]) - 1];
+    response
+      .writeHead(echo ? 200 : 404, { 'Content-Type': 'application/json' })
+      .end(JSON.stringify({ states: echo?.homeAssistantStates ?? [] }));
+    return;
+  }
   const updateMatch = /^\/echo\/(\d+)\/update$/.exec(request.url ?? '');
   if (request.method === 'POST' && updateMatch) {
     const echo = echoes[Number(updateMatch[1]) - 1];

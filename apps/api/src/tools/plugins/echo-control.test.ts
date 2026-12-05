@@ -283,4 +283,67 @@ describe('echo_control tool', () => {
     expect(web.ok).toBe(false);
     expect(web.output).toMatch(/Name the Echo/);
   });
+
+  it('drops in on a named Echo when the Drop In service is exposed', { timeout: 15_000 }, async () => {
+    const key = Buffer.alloc(32, 5);
+    const kitchenEcho = new FakeEcho({
+      timing: 'fast',
+      nodeName: 'kitchen',
+      apiKey: key,
+      macAddress: '02:00:00:00:30:01',
+    });
+    const bedroomEcho = new FakeEcho({
+      timing: 'fast',
+      nodeName: 'bedroom',
+      macAddress: '02:00:00:00:30:02',
+    });
+    echoes.push(kitchenEcho, bedroomEcho);
+    const kitchenPort = await kitchenEcho.start();
+    const bedroomPort = await bedroomEcho.start();
+    ctx = createTestRuntime({
+      devices: [
+        { name: 'Kitchen', port: kitchenPort, apiKey: key.toString('base64') },
+        { name: 'Bedroom', port: bedroomPort },
+      ],
+    });
+    const kitchenDevice = ctx.created[0];
+    const bedroomDevice = ctx.created[1];
+    if (!kitchenDevice || !bedroomDevice) throw new Error('expected two devices');
+    await ctx.startDevices();
+    await waitUntil(
+      () =>
+        kitchenEcho.isSubscribed &&
+        bedroomEcho.isSubscribed &&
+        ctx?.devices
+          .list()
+          .every(
+            (device) => device.nodeName !== null && ctx?.devices.entitiesDocument(device.id).listed === true,
+          ) === true,
+    );
+
+    expect(description(kitchenDevice.id)).not.toContain('drop_in');
+    ctx.exposures.set(kitchenDevice.id, 'drop_in', true);
+    expect(description(kitchenDevice.id)).toContain('drop_in');
+
+    const called = await control(kitchenDevice.id, {
+      entity: 'drop_in',
+      action: 'drop_in',
+      target: 'Bedroom',
+    });
+    expect(called.ok).toBe(true);
+    expect(json(called.output)).toMatchObject({ entity: 'drop_in', calling: 'Bedroom' });
+    await waitUntil(() => kitchenEcho.entities.serviceCalls.length === 1);
+    expect(kitchenEcho.entities.serviceCalls[0]).toMatchObject({
+      key: HASSMIC_KEY.DROPIN_SERVICE,
+      args: [{ kind: 'string', value: 'bedroom' }],
+    });
+
+    const bad = await control(kitchenDevice.id, {
+      entity: 'drop_in',
+      action: 'drop_in',
+      target: 'Nowhere',
+    });
+    expect(bad.ok).toBe(false);
+    expect(bad.output).toMatch(/No Echo named/);
+  });
 });

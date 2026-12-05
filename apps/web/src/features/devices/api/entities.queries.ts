@@ -1,9 +1,14 @@
 import type {
+  DropInRequest,
+  DropInResult,
   EchoEntitiesDocument,
   EchoEntityCommand,
   EchoEntityCommandResult,
+  EchoEventsDocument,
   EntityExposureResult,
   EntityExposureUpdate,
+  RingLedsResult,
+  RingLedsSet,
   SecretEntityValue,
   WakeWordDocument,
   WakeWordSet,
@@ -16,6 +21,7 @@ const POLL_MS = 3000;
 
 export const entityKeys = {
   entities: (id: number) => ['devices', id, 'entities'] as const,
+  events: (id: number) => ['devices', id, 'events'] as const,
   wakeWord: (id: number) => ['devices', id, 'wake-word'] as const,
 };
 
@@ -30,6 +36,16 @@ export function entitiesQueryOptions(id: number) {
       )
         ? 500
         : POLL_MS,
+    staleTime: 0,
+  });
+}
+
+/** R9: the Echo's recent event entities, newest first (memory only on the server). */
+export function eventsQueryOptions(id: number) {
+  return queryOptions({
+    queryKey: entityKeys.events(id),
+    queryFn: ({ signal }) => apiRequest<EchoEventsDocument>(`/api/devices/${id}/events`, { signal }),
+    refetchInterval: POLL_MS,
     staleTime: 0,
   });
 }
@@ -111,6 +127,37 @@ export function useSetEntityExposure(id: number) {
         ...current,
         exposures: { ...current.exposures, [objectId]: exposed },
       });
+    },
+  });
+}
+
+/** R11: call another Echo. The server sends the target's node name over the keyed link. */
+export function useDropIn(id: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: DropInRequest) =>
+      apiRequest<DropInResult>(`/api/devices/${id}/drop-in`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: entityKeys.entities(id) });
+      void queryClient.invalidateQueries({ queryKey: entityKeys.events(id) });
+    },
+  });
+}
+
+/** R11: set the ring LED by LED while the per-LED feature is on. */
+export function useSetRingLeds(id: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: RingLedsSet) =>
+      apiRequest<RingLedsResult>(`/api/devices/${id}/ring-leds`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: entityKeys.entities(id) });
     },
   });
 }

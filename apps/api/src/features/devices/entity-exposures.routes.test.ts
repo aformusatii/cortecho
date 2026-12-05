@@ -68,11 +68,15 @@ describe('R7 Expose list', () => {
       firmware: false,
       wake_word_select: false,
       wake_word_select_2: false,
+      // R9/R11: event entities and the Drop In service are exposable (off by
+      // default); other services are not.
+      wake_word: false,
+      drop_in: false,
     });
-    // Secrets and service/event entities are not exposable at all.
+    // Secrets and internal services are not exposable at all.
     expect(current.exposures.sendspin_pairing_token).toBeUndefined();
     expect(current.exposures.arbitration_key).toBeUndefined();
-    expect(current.exposures.wake_word).toBeUndefined();
+    expect(current.exposures.light_ring_leds).toBeUndefined();
   });
 
   it('stores an owner change and reports it back without an optimistic value', async () => {
@@ -105,14 +109,18 @@ describe('R7 Expose list', () => {
     });
   });
 
-  it('refuses secrets and unsupported entities, and 404s unknown ids', async () => {
+  it('refuses secrets and unsupported services, and 404s unknown ids', async () => {
     const { runtime, id } = await connected();
     const secret = await put(runtime, id, 'sendspin_pairing_token', true);
     expect(secret.status).toBe(400);
     expect((await json<ApiErrorBody>(secret)).error.code).toBe('VALIDATION_ERROR');
 
-    const service = await put(runtime, id, 'drop_in', true);
-    expect(service.status).toBe(400);
+    // R11: Drop In is the one service the voice tool can call; the network-key
+    // handoff stays out of voice control.
+    const dropIn = await put(runtime, id, 'drop_in', true);
+    expect(dropIn.status).toBe(200);
+    const arbitration = await put(runtime, id, 'arbitration_key', true);
+    expect(arbitration.status).toBe(400);
 
     const unknown = await put(runtime, id, 'no_such_entity', true);
     expect(unknown.status).toBe(404);

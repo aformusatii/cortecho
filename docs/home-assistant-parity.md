@@ -1,8 +1,8 @@
 # Home Assistant parity: Echo settings, wake word and voice control
 
-**Status:** R1-R8 implemented on `feat/home-assistant-parity` (M1-M6);
-R9 onward is not started. **Rule:** [AGENTS.md, Home Assistant
-parity](../AGENTS.md#home-assistant-parity-the-goal-and-the-boundary).
+**Status:** R1-R11 implemented on `feat/home-assistant-parity` (M1-M7);
+R12 (Bluetooth proxy) is out of scope (decision D2). **Rule:** [AGENTS.md, Home
+Assistant parity](../AGENTS.md#home-assistant-parity-the-goal-and-the-boundary).
 **Reference:** hassmic `src/hassmic/proto_esphome.c` at echo-dot-assist
 `2eebb42`. The code wins over this page; check it again before each milestone.
 
@@ -13,11 +13,12 @@ Assistant's ESPHome integration offers for an Echo running hassmic, Cortecho
 must offer as well: the same settings, the same actions, voice control as
 with Assist, and nothing beyond what Home Assistant can send.
 
-Today Cortecho speaks only part of the ESPHome API: hello/connect, ping, device
-info, time, the voice assistant, announcements and `SetKey` adoption. It never
-reads the Echo's entity list. So none of the Echo's own settings can be seen or
-changed from Cortecho, and the wake word can't be either. This page specifies
-what's missing.
+Cortecho speaks the ESPHome native API as Home Assistant's client: hello and
+ping, device info, time, the voice assistant and announcements, `SetKey`
+adoption, the Echo's entities and live states, its settings, buttons, media
+player and firmware, wake words, Assist timers, events and sensors, the
+Echo-to-Home-Assistant actions, and the Drop In and light-ring services. This
+page specifies each requirement and what was delivered.
 
 ## 2. What Home Assistant gets from hassmic
 
@@ -69,9 +70,9 @@ on the Echo.
 | Firmware update entity | ✅ | R6 |
 | Voice control of the Echo's entities (Assist) | ✅ | R7 |
 | Assist timers | ✅ | R8 |
-| Events and sensors (button, sound, wake, whisper, last heard) | ❌ | R9 |
-| Echo → Home Assistant actions and state requests | ❌ | R10 |
-| Drop In, light ring LEDs (services) | ❌ | R11 |
+| Events and sensors (button, sound, wake, whisper, last heard) | ✅ | R9 |
+| Echo → Home Assistant actions and state requests | ✅ | R10 |
+| Drop In, light ring LEDs (services) | ✅ | R11 |
 | Bluetooth proxy | ❌ | R12 (out of scope) |
 
 ## 4. Requirements
@@ -294,4 +295,4 @@ Each milestone is one PR, testable with `FakeEcho`, with docs updated
 | M4 | R5 restart/factory reset + R6 firmware | ✅ Confirm dialogs; install refused on plaintext links (FakeEcho tests; deploy still to try) |
 | M5 | R7 voice control + Expose list | ✅ "Turn on do not disturb" works by voice on the speaking Echo (FakeEcho and Playwright tests; smoke scenario added, not run; deploy still to try) |
 | M6 | R8 timers | ✅ "Set a timer for 5 minutes" rings on that Echo (FakeEcho, routes, tool and Playwright tests; smoke scenario added, not run; deploy still to try) |
-| M7 | R9 + R10 + R11 | Events log, whisper hint, Bluetooth messages spoken, Drop In by voice |
+| M7 | R9 + R10 + R11 | ✅ Events log, whisper hint, Bluetooth messages spoken, arbitration key handoff, Drop In by voice and from the page, ring LEDs (FakeEcho, routes, tool and Playwright tests; deploy still to try) |

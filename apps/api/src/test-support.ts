@@ -45,6 +45,7 @@ export function fakeServices() {
     sttSettings: [] as Settings[],
     agentSettings: [] as Settings[],
     agentDevices: [] as (PromptDevice | null)[],
+    agentWhispered: [] as boolean[],
     agentHistory: [] as unknown[][],
     ttsSettings: [] as Settings[],
   };
@@ -77,6 +78,7 @@ export function fakeServices() {
         calls.agent.push(text);
         calls.agentSettings.push(context.settings);
         calls.agentDevices.push(context.device ?? null);
+        calls.agentWhispered.push(context.whispered === true);
         calls.agentHistory.push(context.session.history.map((item) => ({ ...item })));
         // Approximate the real agent: the conversation is replayed per speaker,
         // so a turn must only see its own session's history.

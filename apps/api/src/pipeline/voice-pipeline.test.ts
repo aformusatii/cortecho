@@ -198,6 +198,22 @@ describe('provider readiness', () => {
 });
 
 describe('voice turns', () => {
+  it('tells the agent when the Echo reported the request as whispered', async () => {
+    await setup();
+    await connected();
+    const id = ctx.created[0]?.id;
+    if (id === undefined) throw new Error('expected a device');
+    echo.setEntityValue('last_request_whispered', true);
+    await waitUntil(() => {
+      const sensor = ctx.devices.runtime(id)?.entities.findByObjectId('last_request_whispered');
+      return sensor?.type === 'binary_sensor' && sensor.state === true;
+    });
+
+    await echo.runPipeline(syntheticSpeech());
+    await waitUntil(() => ctx.pipeline.lastTurn !== null);
+    expect(ctx.services.calls.agentWhispered).toEqual([true]);
+  });
+
   it('answers a request: events in Home Assistant order, the reply fetched as WAV, then played', async () => {
     await setup();
     await connected();

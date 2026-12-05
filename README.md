@@ -100,6 +100,19 @@ is done once.
   it rings. Timers run in Cortecho's memory per Echo (a restart loses them; up
   to 8, 24 hours each) and ring on the Echo that started them. The Echo page
   shows the running timers with pause/resume/cancel and the ring with Stop.
+- **The Echo's events and sensors**: button presses, wake words, sounds and
+  Drop In results are recorded in a short in-memory log with their times and
+  shown on the Echo page, beside what it last heard and replied, the whisper
+  sensor, illuminance, Wi-Fi motion, Bluetooth speaker and arbitration peers.
+  A whispered request makes the assistant answer quietly.
+- **Echo to Home Assistant actions**: with the per-Echo **Home Assistant
+  actions** switch on, the Echo can ask Cortecho to speak a Bluetooth message
+  and to hand its wake-word arbitration key to another Echo Cortecho manages.
+  Off by default; the Echo's events are recorded either way.
+- **Drop In and the light ring**: call another Echo by name from the Echo page
+  or by voice ("drop in on the kitchen"), and set the ring LED by LED while the
+  per-LED feature is on. Drop In needs the encrypted link, as with Home
+  Assistant.
 - **A web UI**: live connection state, turn history and timings, all settings
   (no restart), per-Echo tunings.
 - **A fake Echo** for development: the whole voice loop with no hardware.
@@ -334,8 +347,9 @@ Report another model with the **Device report** issue template. Cortecho needs
   reverse proxy with login in front.
 - **`gpt-4o-mini-tts` shuts down on 2027-01-06.** Set a supported speech model
   before then, or wait for the Realtime API mode.
-- **No Bluetooth proxy, Drop In, light-ring LED services or event automations
-  yet.** Those are the remaining Home Assistant parity milestones.
+- **No Bluetooth proxy and no event automations.** Those are the remaining
+  Home Assistant parity gaps (a Bluetooth proxy has nothing to serve here, and
+  the events are recorded and shown but trigger nothing).
 - **Assist timers live in memory.** A Cortecho restart loses them and stops a
   ring already playing. Up to 8 per Echo, 24 hours each.
 - Roadmap: Realtime API mode, example tools (weather, webhook), persona

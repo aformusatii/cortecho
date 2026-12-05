@@ -32,6 +32,8 @@ import {
   decodeAnnounceFinished,
   decodeDeviceInfo,
   decodeHelloResponse,
+  decodeHomeAssistantAction,
+  decodeHomeAssistantStateRequest,
   decodeVoiceAssistantAudio,
   decodeVoiceAssistantConfiguration,
   decodeVoiceAssistantRequest,
@@ -39,11 +41,14 @@ import {
   encodeEmpty,
   encodeGetTimeResponse,
   encodeHelloRequest,
+  encodeHomeAssistantState,
   encodeSubscribeVoiceAssistant,
   encodeVoiceAssistantEvent,
   encodeVoiceAssistantResponse,
   encodeVoiceAssistantSetConfiguration,
   encodeVoiceAssistantTimerEvent,
+  type HomeAssistantAction,
+  type HomeAssistantStateRequest,
   MSG,
   MSG_NAMES,
   VA_EVENT_NAMES,
@@ -102,6 +107,10 @@ type ClientEvents = {
   /** One state change for an entity already in the list. */
   'entity-state': [EntityStateUpdate];
   'wake-word-config': [VoiceAssistantConfiguration];
+  /** R10: an action hassmic asked Home Assistant to perform (announce, arbitration key, tag). */
+  'home-assistant-action': [HomeAssistantAction];
+  /** R10: "send me the state of this entity once" (arbitration tag lookups). */
+  'home-assistant-state-request': [HomeAssistantStateRequest];
   connected: [];
   disconnected: [];
 };
@@ -262,6 +271,15 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
         reject(new Error('the Echo is not connected'));
       }
     });
+  }
+
+  /**
+   * R10: the answer to a state request (40). Only the keyed-link rules live in
+   * hassmic; the manager decides what to answer.
+   */
+  sendHomeAssistantState(entityId: string, state: string): boolean {
+    log.debug('→ home assistant state', { entityId });
+    return this.send(MSG.HOMEASSISTANT_STATE_RESPONSE, encodeHomeAssistantState({ entityId, state }));
   }
 
   /** The one generic command path; the manager checks the entity before calling it. */
@@ -471,6 +489,12 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
       case MSG.VOICE_ASSISTANT_CONFIGURATION_RESPONSE:
         this.emit('wake-word-config', decodeVoiceAssistantConfiguration(payload));
         return;
+      case MSG.HOMEASSISTANT_ACTION_REQUEST:
+        this.emit('home-assistant-action', decodeHomeAssistantAction(payload));
+        return;
+      case MSG.SUBSCRIBE_HOMEASSISTANT_STATE_RESPONSE:
+        this.emit('home-assistant-state-request', decodeHomeAssistantStateRequest(payload));
+        return;
       case MSG.LIST_ENTITIES_DONE:
         if (!this.statesSubscribed) {
           this.statesSubscribed = true;
@@ -514,6 +538,13 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
     this.send(MSG.DEVICE_INFO_REQUEST, encodeEmpty());
     // Makes us the voice assistant client: hassmic logs "voice assistant: subscribed".
     this.send(MSG.SUBSCRIBE_VOICE_ASSISTANT_REQUEST, encodeSubscribeVoiceAssistant(true));
+    // R10: take Home Assistant's place for the Echo's actions (announce,
+    // arbitration key) and its one-off state requests. Always subscribed, so
+    // tag-scanned events still arrive while the owner's allow switch is off;
+    // the manager decides what it performs. These are registrations, like the
+    // voice-assistant subscription, not writes to the Echo.
+    this.send(MSG.SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST, encodeEmpty());
+    this.send(MSG.SUBSCRIBE_HOMEASSISTANT_STATES_REQUEST, encodeEmpty());
     // Reads only: the entity list (states are subscribed after its Done) and
     // the wake word configuration. Nothing here changes the Echo.
     this.statesSubscribed = false;
