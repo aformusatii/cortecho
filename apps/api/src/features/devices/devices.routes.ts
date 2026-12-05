@@ -5,6 +5,7 @@ import {
   deviceProbeSchema,
   deviceSettingsPatchSchema,
   deviceUpdateSchema,
+  echoEntityCommandSchema,
   type InstructionsDocument,
   isSecretSetting,
   wakeWordSetSchema,
@@ -225,6 +226,17 @@ export function createDevicesRoutes(runtime: VoiceRuntime) {
         if (value === null) throw new AppError(404, 'NOT_FOUND', 'That entity has no secret to reveal.');
         c.header('Cache-Control', 'no-store');
         return c.json({ value });
+      })
+
+      // R3-R6: one write to the Echo, over its existing link. The body is
+      // checked against the live entity and a stateful write waits for the
+      // Echo's reported state.
+      .post('/devices/:id/entities/:key/command', validate('json', echoEntityCommandSchema), async (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const key = entityKey(c.req.param('key'));
+        const body = c.req.valid('json');
+        return c.json({ entity: await manager.commandEntity(id, key, body) });
       })
 
       // R2: the wake words the Echo offers and which ones listen now.

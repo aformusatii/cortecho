@@ -83,6 +83,7 @@ describe('entity commands round trips', () => {
       rgb: { r: 1, g: 0.25, b: 0.5 },
       effect: 'Rainbow',
       colorBrightness: 0.5,
+      colorMode: 35,
     },
     { type: 'media_player', key: 1, command: 'mute' },
     { type: 'media_player', key: 1, volume: 0.5 },

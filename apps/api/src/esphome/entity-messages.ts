@@ -356,6 +356,7 @@ export type EntityCommand =
       brightness?: number;
       rgb?: { r: number; g: number; b: number };
       colorBrightness?: number;
+      colorMode?: number;
       effect?: string;
     }
   | {
@@ -417,6 +418,7 @@ export function encodeEntityCommand(command: EntityCommand): { type: number; pay
       if (command.colorBrightness !== undefined) {
         w.bool(20, true).float(21, command.colorBrightness);
       }
+      if (command.colorMode !== undefined) w.bool(22, true).uint(23, command.colorMode);
       break;
     case 'media_player':
       if (command.command) w.bool(2, true).uint(3, MEDIA_COMMAND[command.command]);
@@ -456,6 +458,7 @@ export function decodeEntityCommand(type: number, data: Buffer): EntityCommand |
         ...(m.bool(6) ? { rgb: { r: m.float(7), g: m.float(8), b: m.float(9) } } : {}),
         ...(m.bool(18) ? { effect: m.string(19) } : {}),
         ...(m.bool(20) ? { colorBrightness: m.float(21) } : {}),
+        ...(m.bool(22) ? { colorMode: m.uint(23) } : {}),
       };
     case MSG.MEDIA_PLAYER_COMMAND: {
       const command = m.uint(3);

@@ -21,7 +21,8 @@ export function EchoSettingsTab({ device }: { device: DeviceStatus }) {
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
-        These are the settings the Echo reports. Values update while you watch; changing them comes next.
+        These are the settings the Echo reports. Values update while you watch; a change is shown only after
+        the Echo confirms it.
       </p>
 
       <WakeWordSection deviceId={device.id} />
@@ -63,7 +64,7 @@ export function EchoSettingsTab({ device }: { device: DeviceStatus }) {
             key={group.group}
             group={group.group}
             entities={group.entities}
-            deviceId={device.id}
+            device={device}
           />
         ))
       )}

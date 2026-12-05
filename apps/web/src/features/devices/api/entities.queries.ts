@@ -1,5 +1,7 @@
 import type {
   EchoEntitiesDocument,
+  EchoEntityCommand,
+  EchoEntityCommandResult,
   SecretEntityValue,
   WakeWordDocument,
   WakeWordSet,
@@ -19,7 +21,13 @@ export function entitiesQueryOptions(id: number) {
   return queryOptions({
     queryKey: entityKeys.entities(id),
     queryFn: ({ signal }) => apiRequest<EchoEntitiesDocument>(`/api/devices/${id}/entities`, { signal }),
-    refetchInterval: POLL_MS,
+    // A firmware install moves in steps: watch it closely while it runs.
+    refetchInterval: (query) =>
+      query.state.data?.entities.some(
+        (entity) => entity.type === 'update' && entity.state?.inProgress === true,
+      )
+        ? 500
+        : POLL_MS,
     staleTime: 0,
   });
 }
@@ -53,4 +61,37 @@ export function useRevealEntitySecret(id: number) {
   return useMutation({
     mutationFn: (key: number) => apiRequest<SecretEntityValue>(`/api/devices/${id}/entities/${key}/secret`),
   });
+}
+
+/**
+ * R3-R6: one write to the Echo. The response is the state the Echo reported;
+ * put it in the cache so the control updates without an optimistic value.
+ */
+export function useEntityCommand(id: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ key, command }: { key: number; command: EchoEntityCommand }) =>
+      apiRequest<EchoEntityCommandResult>(`/api/devices/${id}/entities/${key}/command`, {
+        method: 'POST',
+        body: JSON.stringify(command),
+      }),
+    onSuccess: ({ entity }) => {
+      const current = queryClient.getQueryData<EchoEntitiesDocument>(entityKeys.entities(id));
+      if (!current) return;
+      queryClient.setQueryData<EchoEntitiesDocument>(entityKeys.entities(id), {
+        ...current,
+        entities: current.entities.map((candidate) => (candidate.key === entity.key ? entity : candidate)),
+      });
+    },
+  });
+}
+
+/** Factory reset clears the row's key: the header/card must show plaintext again. */
+export function useInvalidateDeviceStatus(id: number) {
+  const queryClient = useQueryClient();
+  return () => {
+    void queryClient.invalidateQueries({ queryKey: ['devices'] });
+    void queryClient.invalidateQueries({ queryKey: ['devices', id] });
+    void queryClient.invalidateQueries({ queryKey: ['status'] });
+  };
 }

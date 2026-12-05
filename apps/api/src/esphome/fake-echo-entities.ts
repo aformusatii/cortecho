@@ -1,4 +1,10 @@
-import type { EchoEntity, EchoEntityCategory, EchoLightState, EchoMediaPlayerState } from '@cortecho/shared';
+import type {
+  EchoEntity,
+  EchoEntityCategory,
+  EchoLightState,
+  EchoMediaPlayerState,
+  EchoUpdateState,
+} from '@cortecho/shared';
 import {
   type EntityCommand,
   encodeEntityListMessage,
@@ -175,23 +181,41 @@ function service(key: number, objectId: string, args: string[], description: str
  * The entities hassmic lists with every feature on, and their states. This is
  * the simulator's Echo: the app must never special-case these names.
  */
+export type FakeEntitiesOptions = {
+  /** The firmware entity's initial state; the Echo's update thread changes it. */
+  update?: {
+    currentVersion: string;
+    latestVersion: string;
+    title: string;
+    summary: string;
+    releaseUrl: string;
+  };
+  /** Test-only entities (e.g. a select, which current hassmic does not list). */
+  extra?: EchoEntity[];
+};
+
 export class FakeEntities {
   private readonly entities = new Map<number, EchoEntity>();
+  private readonly options: FakeEntitiesOptions;
   /** Service calls the app sent (for tests). */
   readonly serviceCalls: { key: number; args: ServiceArg[] }[] = [];
   /** Buttons pressed (for tests). */
   readonly buttonPresses: number[] = [];
+  /** Media URLs the app asked the Echo to play (for tests). */
+  readonly mediaUrls: string[] = [];
 
-  constructor() {
-    for (const entity of catalogue()) this.entities.set(entity.key, entity);
+  constructor(options: FakeEntitiesOptions = {}) {
+    this.options = options;
+    for (const entity of catalogue(options)) this.entities.set(entity.key, entity);
   }
 
   /** Put every state back, for the e2e control server between scenarios. */
   reset(): void {
     this.entities.clear();
-    for (const entity of catalogue()) this.entities.set(entity.key, entity);
+    for (const entity of catalogue(this.options)) this.entities.set(entity.key, entity);
     this.serviceCalls.length = 0;
     this.buttonPresses.length = 0;
+    this.mediaUrls.length = 0;
   }
 
   get(key: number): EchoEntity | null {
@@ -207,6 +231,20 @@ export class FakeEntities {
 
   list(): EchoEntity[] {
     return [...this.entities.values()];
+  }
+
+  /** The firmware entity, when the Echo lists one. */
+  updateEntity(): Entity<'update'> | null {
+    const entity = this.findByObjectId('firmware');
+    return entity?.type === 'update' ? entity : null;
+  }
+
+  /** Replace the firmware state (the update thread's answers and progress). */
+  setUpdateState(state: EchoUpdateState | null): Entity<'update'> | null {
+    const entity = this.updateEntity();
+    if (!entity) return null;
+    entity.state = state;
+    return entity;
   }
 
   listMessages(): { type: number; payload: Buffer }[] {
@@ -248,12 +286,14 @@ export class FakeEntities {
           ...(command.brightness === undefined ? {} : { brightness: command.brightness }),
           ...(command.rgb ? { red: command.rgb.r, green: command.rgb.g, blue: command.rgb.b } : {}),
           ...(command.colorBrightness === undefined ? {} : { colorBrightness: command.colorBrightness }),
+          ...(command.colorMode === undefined ? {} : { colorMode: command.colorMode }),
           ...(command.effect === undefined ? {} : { effect: command.effect }),
         };
         return [entity];
       }
       case 'media_player': {
         if (entity.type !== 'media_player') return [];
+        if (command.mediaUrl !== undefined) this.mediaUrls.push(command.mediaUrl);
         const current = entity.state ?? defaultMedia();
         entity.state = {
           ...current,
@@ -326,8 +366,9 @@ function defaultMedia(): EchoMediaPlayerState {
   return { state: 1, volume: 0.4, muted: false };
 }
 
-function catalogue(): EchoEntity[] {
-  return [
+function catalogue(options: FakeEntitiesOptions = {}): EchoEntity[] {
+  const update = options.update;
+  const entities: EchoEntity[] = [
     {
       ...common(1, 'media_player', 'Media Player'),
       type: 'media_player',
@@ -563,4 +604,21 @@ function catalogue(): EchoEntity[] {
       icon: 'mdi:phone-in-talk',
     }),
   ];
+  if (update) {
+    const firmware = entities.find((entity) => entity.objectId === 'firmware');
+    if (firmware?.type === 'update') {
+      firmware.state = {
+        inProgress: false,
+        hasProgress: false,
+        progress: 0,
+        currentVersion: update.currentVersion,
+        latestVersion: update.latestVersion,
+        title: update.title,
+        releaseSummary: update.summary,
+        releaseUrl: update.releaseUrl,
+      };
+    }
+  }
+  for (const extra of options.extra ?? []) entities.push(extra);
+  return entities;
 }

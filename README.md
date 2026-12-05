@@ -81,9 +81,13 @@ is done once.
   them (a doorbell, a finished backup, a reminder).
 - **Several Echos**, each with its own prompt, memory and room-dependent
   settings.
-- **The Echo's own settings, live**: every entity hassmic lists (sound,
-  lights, timers, Bluetooth, Drop In, system) with the state it reports, and
-  the wake word (and wake word 2) switched from the Echo page.
+- **The Echo's own settings, live and writable**: every entity hassmic lists
+  (sound, lights, timers, Bluetooth, Drop In, system) with the state it
+  reports; switches, numbers, selects and the light ring changed from the
+  Echo page, the media player's volume/mute/stop and URL playback, one-click
+  identify/stop-ringing, restart and factory reset behind confirmations, and
+  firmware check/install with progress. The wake word (and wake word 2) is
+  switched there too.
 - **A web UI**: live connection state, turn history and timings, all settings
   (no restart), per-Echo tunings.
 - **A fake Echo** for development: the whole voice loop with no hardware.

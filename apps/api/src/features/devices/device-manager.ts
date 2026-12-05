@@ -4,6 +4,8 @@ import type {
   DeviceKind,
   DeviceStatus,
   EchoEntitiesDocument,
+  EchoEntity,
+  EchoEntityCommand,
   EchoProbeFailure,
   EchoProbeResult,
   EchoProblem,
@@ -37,6 +39,17 @@ const log = createLogger('devices');
 /** How long adoption/secure wait for the encrypted link before returning the status anyway. */
 const ADOPT_LINK_TIMEOUT_MS = 10_000;
 
+/** How long a stateful write waits for the Echo to report the requested state. */
+const ENTITY_CONFIRM_TIMEOUT_MS = 4000;
+
+/** One write waiting for the Echo's state message. */
+type PendingConfirmation = {
+  matches: (entity: EchoEntity) => boolean;
+  resolve: (entity: EchoEntity) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+};
+
 /** One Echo's live pieces. `device` is replaced on rename/prompt edits, so read it per use. */
 export type DeviceRuntime = {
   device: Device;
@@ -51,6 +64,8 @@ export type DeviceRuntime = {
   /** The VoiceAssistantConfigurationResponse from this link. */
   wakeWord: VoiceAssistantConfiguration | null;
   wakeWordLoaded: boolean;
+  /** Writes waiting for the Echo's state message, by entity key. */
+  pending: Map<number, Set<PendingConfirmation>>;
 };
 
 export type DeviceManagerOptions = {
@@ -70,6 +85,8 @@ export type DeviceManagerOptions = {
   production?: boolean;
   /** How long adoption/secure wait for the encrypted link before returning the status anyway. */
   linkTimeoutMs?: number;
+  /** How long a stateful entity write waits for the Echo's state (tests shorten it). */
+  confirmTimeoutMs?: number;
 };
 
 /** POST /api/devices/:id/accept-device without a reported name. */
@@ -283,6 +300,197 @@ export class DeviceManager {
     if (!runtime.client.sendEntityCommand(command)) {
       throw new AppError(409, 'ECHO_UNAVAILABLE', 'This Echo is not connected.');
     }
+  }
+
+  /**
+   * R3-R6: one owner action on the Echo. The body is checked against the live
+   * entity (type, range, step, options) before anything is sent. A stateful
+   * write resolves only when the Echo reports the requested state; a target
+   * that already matches is an idempotent success.
+   */
+  async commandEntity(deviceId: number, key: number, body: EchoEntityCommand): Promise<EchoEntity> {
+    const runtime = this.runtimes.get(deviceId);
+    if (!runtime?.device.enabled || !runtime.client.isConnected) {
+      throw new AppError(409, 'ECHO_UNAVAILABLE', 'This Echo is not connected.');
+    }
+    const entity = runtime.entities.get(key);
+    if (!entity) throw new AppError(404, 'NOT_FOUND', 'The Echo does not list that entity.');
+    if (entity.type !== body.type) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'The command does not match the entity type.');
+    }
+    if (entity.secret) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'This entity cannot be changed.');
+    }
+    const command = this.entityCommand(entity, body);
+    if (entity.type === 'update' && body.type === 'update' && body.action === 'install') {
+      if (runtime.client.encryption !== 'noise') {
+        throw new AppError(
+          409,
+          'ECHO_ACTION_REFUSED',
+          'Installing firmware needs the encrypted link. Secure this Echo first.',
+        );
+      }
+    }
+
+    if (body.type === 'button') {
+      this.sendEntityCommand(deviceId, command);
+      const result = publicEntity(runtime, key);
+      if (entity.objectId === 'factory_reset') await this.markFactoryReset(deviceId);
+      return result;
+    }
+
+    const confirmation = confirmationFor(entity, body);
+    if (confirmation === null || confirmation.already) {
+      this.sendEntityCommand(deviceId, command);
+      return publicEntity(runtime, key);
+    }
+
+    return new Promise<EchoEntity>((resolve, reject) => {
+      const waiters = this.pendingFor(runtime, key);
+      // A newer write supersedes earlier waits: their goal was replaced, not
+      // refused, so resolving with the current state avoids a false error.
+      for (const older of waiters) {
+        clearTimeout(older.timer);
+        older.resolve(publicEntity(runtime, key));
+      }
+      waiters.clear();
+
+      const timeoutMs = this.options.confirmTimeoutMs ?? ENTITY_CONFIRM_TIMEOUT_MS;
+      const waiter: PendingConfirmation = {
+        matches: (current) => confirmation.matches(current),
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          waiters.delete(waiter);
+          reject(
+            new AppError(409, 'ECHO_UNCONFIRMED', `The Echo did not confirm the change to ${entity.name}.`),
+          );
+        }, timeoutMs),
+      };
+      waiters.add(waiter);
+
+      try {
+        this.sendEntityCommand(deviceId, command);
+      } catch (error) {
+        clearTimeout(waiter.timer);
+        waiters.delete(waiter);
+        reject(error as Error);
+      }
+    });
+  }
+
+  /** The API body plus the path key, as the internal command type. */
+  private entityCommand(entity: EchoEntity, body: EchoEntityCommand): EntityCommand {
+    switch (body.type) {
+      case 'switch':
+        return { type: 'switch', key: entity.key, state: body.state };
+      case 'number': {
+        if (entity.type !== 'number') throw commandTypeError();
+        if (body.value < entity.min || body.value > entity.max) {
+          throw validation(
+            `Choose a value between ${entity.min} and ${entity.max}${entity.unit ? ` ${entity.unit}` : ''}.`,
+            'value',
+          );
+        }
+        if (entity.step > 0) {
+          const steps = (body.value - entity.min) / entity.step;
+          if (Math.abs(steps - Math.round(steps)) > 1e-4) {
+            throw validation(`Choose a value in steps of ${entity.step}.`, 'value');
+          }
+        }
+        return { type: 'number', key: entity.key, value: body.value };
+      }
+      case 'select': {
+        if (entity.type !== 'select') throw commandTypeError();
+        if (!entity.options.includes(body.option)) {
+          throw validation('Choose one of the options the Echo lists.', 'option');
+        }
+        return { type: 'select', key: entity.key, option: body.option };
+      }
+      case 'button':
+        return { type: 'button', key: entity.key };
+      case 'light': {
+        if (entity.type !== 'light') throw commandTypeError();
+        if (
+          body.state === undefined &&
+          body.brightness === undefined &&
+          body.rgb === undefined &&
+          body.colorBrightness === undefined &&
+          body.effect === undefined
+        ) {
+          throw validation('Choose a change for the light.', '_root');
+        }
+        if (body.colorMode !== undefined && !entity.colorModes.includes(body.colorMode)) {
+          throw validation('This light does not support that colour mode.', 'colorMode');
+        }
+        if (body.effect !== undefined && entity.effects.length > 0 && !entity.effects.includes(body.effect)) {
+          throw validation('Choose one of the effects the Echo lists.', 'effect');
+        }
+        return {
+          type: 'light',
+          key: entity.key,
+          ...(body.state === undefined ? {} : { state: body.state }),
+          ...(body.brightness === undefined ? {} : { brightness: body.brightness }),
+          ...(body.rgb === undefined ? {} : { rgb: body.rgb }),
+          ...(body.colorBrightness === undefined ? {} : { colorBrightness: body.colorBrightness }),
+          ...(body.colorMode === undefined ? {} : { colorMode: body.colorMode }),
+          ...(body.effect === undefined ? {} : { effect: body.effect }),
+        };
+      }
+      case 'media_player': {
+        if (entity.type !== 'media_player') throw commandTypeError();
+        if (body.command === undefined && body.volume === undefined && body.mediaUrl === undefined) {
+          throw validation('Choose a media player action.', '_root');
+        }
+        if (body.mediaUrl !== undefined) {
+          let url: URL;
+          try {
+            url = new URL(body.mediaUrl);
+          } catch {
+            throw validation('Enter a full HTTP or HTTPS URL.', 'mediaUrl');
+          }
+          if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+            throw validation('Enter a full HTTP or HTTPS URL.', 'mediaUrl');
+          }
+        }
+        return {
+          type: 'media_player',
+          key: entity.key,
+          ...(body.command === undefined ? {} : { command: body.command }),
+          ...(body.volume === undefined ? {} : { volume: body.volume }),
+          ...(body.mediaUrl === undefined ? {} : { mediaUrl: body.mediaUrl }),
+          ...(body.announcement === undefined ? {} : { announcement: body.announcement }),
+        };
+      }
+      case 'update':
+        return { type: 'update', key: entity.key, action: body.action };
+    }
+  }
+
+  private pendingFor(runtime: DeviceRuntime, key: number): Set<PendingConfirmation> {
+    const existing = runtime.pending.get(key);
+    if (existing) return existing;
+    const created = new Set<PendingConfirmation>();
+    runtime.pending.set(key, created);
+    return created;
+  }
+
+  /** A factory reset forgets the Echo's key; the row keeps the existing adoption state. */
+  private async markFactoryReset(deviceId: number): Promise<void> {
+    const before = this.device(deviceId);
+    if (!before || before.apiKey === null) return;
+    const after = this.options.repository.update(deviceId, {
+      name: before.name,
+      kind: before.kind,
+      host: before.host,
+      port: before.port,
+      apiKey: null,
+      enabled: before.enabled,
+      prompt: before.prompt,
+    });
+    if (!after) return;
+    await this.update(before, after);
+    log.info(`device ${deviceId} factory reset: marked as needing adoption`);
   }
 
   /** The current row for a device (a runtime's copy may be older). */
@@ -842,6 +1050,7 @@ export class DeviceManager {
       entities: new EntityStore(),
       wakeWord: null,
       wakeWordLoaded: false,
+      pending: new Map(),
     };
 
     client.on('device-info', (info) => this.onDeviceInfo(device.id, info));
@@ -849,17 +1058,32 @@ export class DeviceManager {
       runtime.entities.reset();
       runtime.wakeWord = null;
       runtime.wakeWordLoaded = false;
+      this.rejectPending(runtime, 'This Echo is not connected.');
       this.recomputeDuplicateNames();
     });
     client.on('disconnected', () => {
       runtime.entities.reset();
       runtime.wakeWord = null;
       runtime.wakeWordLoaded = false;
+      this.rejectPending(runtime, 'This Echo is not connected.');
       this.recomputeDuplicateNames();
     });
     client.on('entity-list', (entity) => runtime.entities.upsert(entity));
     client.on('entity-list-done', () => runtime.entities.markListed());
-    client.on('entity-state', (update) => runtime.entities.setState(update));
+    client.on('entity-state', (update) => {
+      runtime.entities.setState(update);
+      const waiters = runtime.pending.get(update.key);
+      if (!waiters || waiters.size === 0) return;
+      const entity = runtime.entities.get(update.key);
+      if (!entity) return;
+      for (const waiter of [...waiters]) {
+        if (!waiter.matches(entity)) continue;
+        clearTimeout(waiter.timer);
+        waiters.delete(waiter);
+        waiter.resolve(publicEntity(runtime, update.key));
+      }
+      if (waiters.size === 0) runtime.pending.delete(update.key);
+    });
     client.on('wake-word-config', (config) => {
       runtime.wakeWord = config;
       runtime.wakeWordLoaded = true;
@@ -875,6 +1099,18 @@ export class DeviceManager {
   private async stopRuntime(runtime: DeviceRuntime): Promise<void> {
     runtime.pipeline.stop();
     await runtime.client.stop();
+    this.rejectPending(runtime, 'This Echo is not connected.');
+  }
+
+  /** A dropped link must not leave an HTTP command waiting until its timeout. */
+  private rejectPending(runtime: DeviceRuntime, message: string): void {
+    for (const waiters of runtime.pending.values()) {
+      for (const waiter of waiters) {
+        clearTimeout(waiter.timer);
+        waiter.reject(new AppError(409, 'ECHO_UNAVAILABLE', message));
+      }
+    }
+    runtime.pending.clear();
   }
 
   /**
@@ -1011,4 +1247,105 @@ function keySetError(): DeviceSetupError {
 function keyInvalidError(): DeviceSetupError {
   const message = "This is not the Echo's key.";
   return new DeviceSetupError(409, 'ECHO_KEY_INVALID', message, { apiKey: message });
+}
+
+/** The entity as the HTTP layer may show it: secrets never carry their state. */
+function publicEntity(runtime: DeviceRuntime, key: number): EchoEntity {
+  const entity = runtime.entities.publicList().find((candidate) => candidate.key === key);
+  if (!entity) throw new AppError(404, 'NOT_FOUND', 'The Echo does not list that entity.');
+  return entity;
+}
+
+function commandTypeError(): AppError {
+  return new AppError(400, 'VALIDATION_ERROR', 'The command does not match the entity type.');
+}
+
+function validation(message: string, field: string): AppError {
+  return new AppError(400, 'VALIDATION_ERROR', message, { [field]: message });
+}
+
+/**
+ * How a command's confirmation is recognised. null = no state to wait for
+ * (buttons, update check/install, a media URL that may play for minutes).
+ */
+function confirmationFor(
+  entity: EchoEntity,
+  body: EchoEntityCommand,
+): { matches: (current: EchoEntity) => boolean; already: boolean } | null {
+  switch (body.type) {
+    case 'switch': {
+      if (entity.type !== 'switch') return null;
+      return {
+        matches: (current) => current.type === 'switch' && current.state === body.state,
+        already: entity.state === body.state,
+      };
+    }
+    case 'number': {
+      if (entity.type !== 'number') return null;
+      const tolerance = entity.step > 0 ? Math.max(entity.step / 2, 1e-4) : 1e-4;
+      const same = (value: number | null) => value !== null && Math.abs(value - body.value) <= tolerance;
+      return {
+        matches: (current) => current.type === 'number' && same(current.state),
+        already: same(entity.state),
+      };
+    }
+    case 'select': {
+      if (entity.type !== 'select') return null;
+      return {
+        matches: (current) => current.type === 'select' && current.state === body.option,
+        already: entity.state === body.option,
+      };
+    }
+    case 'light': {
+      if (entity.type !== 'light') return null;
+      return {
+        matches: (current) => current.type === 'light' && lightMatches(current, body),
+        already: lightMatches(entity, body),
+      };
+    }
+    case 'media_player': {
+      if (entity.type !== 'media_player') return null;
+      if (body.command === undefined && body.volume === undefined) return null;
+      return {
+        matches: (current) => current.type === 'media_player' && mediaMatches(current, body),
+        already: mediaMatches(entity, body),
+      };
+    }
+    case 'button':
+    case 'update':
+      return null;
+  }
+}
+
+type LightCommand = Extract<EchoEntityCommand, { type: 'light' }>;
+type MediaCommand = Extract<EchoEntityCommand, { type: 'media_player' }>;
+
+function lightMatches(entity: Extract<EchoEntity, { type: 'light' }>, body: LightCommand): boolean {
+  const state = entity.state;
+  if (!state) return false;
+  const near = (a: number, b: number) => Math.abs(a - b) <= 0.01;
+  if (body.state !== undefined && state.on !== body.state) return false;
+  if (body.brightness !== undefined && !near(state.brightness, body.brightness)) return false;
+  if (
+    body.rgb !== undefined &&
+    (!near(state.red, body.rgb.r) || !near(state.green, body.rgb.g) || !near(state.blue, body.rgb.b))
+  ) {
+    return false;
+  }
+  if (body.colorBrightness !== undefined && !near(state.colorBrightness, body.colorBrightness)) {
+    return false;
+  }
+  if (body.colorMode !== undefined && state.colorMode !== body.colorMode) return false;
+  if (body.effect !== undefined && state.effect !== body.effect) return false;
+  return true;
+}
+
+function mediaMatches(entity: Extract<EchoEntity, { type: 'media_player' }>, body: MediaCommand): boolean {
+  const state = entity.state;
+  if (!state) return false;
+  if (body.command === 'stop' && state.state !== 1) return false;
+  if (body.command === 'mute' && !state.muted) return false;
+  if (body.command === 'unmute' && state.muted) return false;
+  if (body.volume !== undefined && Math.abs(state.volume - body.volume) > 0.01) return false;
+  return true;
 }

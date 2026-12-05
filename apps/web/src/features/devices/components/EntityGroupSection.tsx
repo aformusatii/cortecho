@@ -1,66 +1,41 @@
-import type { EchoEntity } from '@cortecho/shared';
+import type { DeviceStatus, EchoEntity } from '@cortecho/shared';
 import { useState } from 'react';
 import { Badge } from '@/components/ui/badge.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { useRevealEntitySecret } from '../api/entities.queries.ts';
 import type { EntityGroup } from '../entity-groups.ts';
+import { EntityControl } from './EntityControls.tsx';
+import { formatNumber, stateText } from './entity-format.ts';
 
-function formatNumber(value: number): string {
-  return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
-}
+/** Types that R3-R6 can write; everything else stays a reported value. */
+const WRITABLE = new Set<EchoEntity['type']>([
+  'switch',
+  'number',
+  'select',
+  'light',
+  'media_player',
+  'button',
+  'update',
+]);
 
-function percent(value: number): string {
-  return `${Math.round(value * 100)}%`;
-}
-
-function stateText(entity: EchoEntity): string {
-  switch (entity.type) {
-    case 'binary_sensor':
-    case 'switch':
-      return entity.state === null ? 'Unknown' : entity.state ? 'On' : 'Off';
-    case 'sensor':
-    case 'number':
-      return entity.state === null
-        ? 'Unknown'
-        : `${formatNumber(entity.state)}${entity.unit ? ` ${entity.unit}` : ''}`;
-    case 'text_sensor':
-      return entity.state === null ? '—' : entity.state || '—';
-    case 'select':
-      return entity.state ?? '—';
-    case 'button':
-    case 'service':
-      return 'Action';
-    case 'light':
-      return entity.state
-        ? `${entity.state.on ? 'On' : 'Off'} · ${percent(entity.state.brightness)}`
-        : 'Unknown';
-    case 'media_player':
-      return entity.state
-        ? `${entity.state.state === 2 ? 'Playing' : 'Idle'} · ${percent(entity.state.volume)}${
-            entity.state.muted ? ' · muted' : ''
-          }`
-        : 'Unknown';
-    case 'update':
-      return entity.state
-        ? entity.state.inProgress
-          ? `Installing ${Math.round(entity.state.progress * 100)}%`
-          : `${entity.state.currentVersion || '—'} → ${entity.state.latestVersion || '—'}`
-        : 'Unknown';
-    case 'event':
-      return entity.state ? `Last event: ${entity.state}` : 'No events yet';
-  }
-}
-
-/** One read-only state line. Controls become interactive in M3; this PR only reports. */
-function EntityRow({ entity, deviceId }: { entity: EchoEntity; deviceId: number }) {
-  const reveal = useRevealEntitySecret(deviceId);
+/** One entity: its label, a control when it is writable, otherwise its state. */
+function EntityRow({
+  entity,
+  device,
+  entities,
+}: {
+  entity: EchoEntity;
+  device: DeviceStatus;
+  entities: EchoEntity[];
+}) {
+  const reveal = useRevealEntitySecret(device.id);
   const [shown, setShown] = useState<string | null>(null);
   const hidden = entity.secret && (!('state' in entity) || entity.state === null) && shown === null;
 
   return (
     <div
       data-entity={entity.objectId}
-      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-dashed py-2 last:border-0"
+      className="flex flex-col gap-2 border-b border-dashed py-3 last:border-0 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-x-4"
     >
       <div className="min-w-0">
         <dt className="truncate text-sm font-medium">{entity.name}</dt>
@@ -74,7 +49,7 @@ function EntityRow({ entity, deviceId }: { entity: EchoEntity; deviceId: number 
           <p className="text-xs text-muted-foreground">{entity.state.releaseSummary}</p>
         )}
       </div>
-      <dd className="flex min-w-0 items-center gap-2 text-sm">
+      <dd className="flex min-w-0 flex-wrap items-center justify-start gap-2 text-sm sm:justify-end">
         {hidden ? (
           <>
             <span className="text-muted-foreground">Hidden</span>
@@ -99,6 +74,8 @@ function EntityRow({ entity, deviceId }: { entity: EchoEntity; deviceId: number 
               Hide
             </Button>
           </>
+        ) : WRITABLE.has(entity.type) ? (
+          <EntityControl entity={entity} device={device} entities={entities} />
         ) : (
           <>
             {entity.type === 'light' && entity.state && (
@@ -136,11 +113,11 @@ function EntityRow({ entity, deviceId }: { entity: EchoEntity; deviceId: number 
 export function EntityGroupSection({
   group,
   entities,
-  deviceId,
+  device,
 }: {
   group: EntityGroup;
   entities: EchoEntity[];
-  deviceId: number;
+  device: DeviceStatus;
 }) {
   return (
     <section aria-label={group} className="rounded-xl border bg-card p-4 shadow-xs">
@@ -150,7 +127,7 @@ export function EntityGroupSection({
       </div>
       <dl className="mt-2">
         {entities.map((entity) => (
-          <EntityRow key={entity.key} entity={entity} deviceId={deviceId} />
+          <EntityRow key={entity.key} entity={entity} device={device} entities={entities} />
         ))}
       </dl>
     </section>

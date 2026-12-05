@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
-import { decodeEntityCommand } from './entity-messages.ts';
-import { FakeEntities } from './fake-echo-entities.ts';
+import type { EchoEntity } from '@cortecho/shared';
+import { decodeEntityCommand, type EntityCommand } from './entity-messages.ts';
+import { FakeEntities, HASSMIC_KEY } from './fake-echo-entities.ts';
 import {
   type ApiMessage,
   encodeNoiseFrame,
@@ -131,6 +132,20 @@ export type FakeEchoOptions = {
   maxActiveWakeWords?: number;
   /** false = list no entities (for the empty-UI test); default true. */
   realisticEntities?: boolean;
+  /** The firmware entity's versions and notes (defaults: up to date at 2026.11.08). */
+  updateCurrentVersion?: string;
+  updateLatestVersion?: string;
+  updateTitle?: string;
+  updateSummary?: string;
+  updateReleaseUrl?: string;
+  /** How long a simulated firmware install takes (default 400 ms). */
+  updateInstallMs?: number;
+  /** How long the Echo refuses connections after a restart (default 250 ms). */
+  rebootMs?: number;
+  /** Test-only extra entities (e.g. a select, which current hassmic does not list). */
+  extraEntities?: EchoEntity[];
+  /** Entity keys whose commands are accepted but never answered (confirmation tests). */
+  ignoreCommands?: number[];
 };
 
 export type ReceivedEvent = { type: string; data: VaEventData };
@@ -203,13 +218,21 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
   /** Connections that subscribed to states (hassmic sends states only to them). */
   private readonly stateClients = new Set<Connection>();
   /** The simulator's entity catalogue and latest states. */
-  readonly entities = new FakeEntities();
+  readonly entities: FakeEntities;
   /** Every VoiceAssistantSetConfiguration id list the app sent, in order. */
   readonly wakeWordSetRequests: string[][] = [];
   private wakeWords: WakeWordInfo[];
   private activeWakeWords: string[];
   private maxActiveWakeWords: number;
   private readonly realisticEntities: boolean;
+  private updateCurrentVersion: string;
+  private updateLatestVersion: string;
+  private updateTitle: string;
+  private updateSummary: string;
+  private updateReleaseUrl: string;
+  private readonly ignoreCommands: Set<number>;
+  /** While a simulated reboot/factory reset runs, new connections are refused. */
+  private rebootingUntil = 0;
   private readonly options: Required<
     Omit<
       FakeEchoOptions,
@@ -335,6 +358,15 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
       activeWakeWords: [],
       maxActiveWakeWords: 2,
       realisticEntities: true,
+      updateCurrentVersion: '2026.11.08',
+      updateLatestVersion: '2026.11.08',
+      updateTitle: 'hassmic',
+      updateSummary: 'Up to date',
+      updateReleaseUrl: '',
+      updateInstallMs: 400,
+      rebootMs: 250,
+      extraEntities: [],
+      ignoreCommands: [],
       ...options,
     };
     this.wakeWords = this.options.wakeWords.length ? this.options.wakeWords : DEFAULT_WAKE_WORDS;
@@ -343,6 +375,22 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
       : ['computer_en'];
     this.maxActiveWakeWords = this.options.maxActiveWakeWords;
     this.realisticEntities = this.options.realisticEntities;
+    this.updateCurrentVersion = this.options.updateCurrentVersion;
+    this.updateLatestVersion = this.options.updateLatestVersion;
+    this.updateTitle = this.options.updateTitle;
+    this.updateSummary = this.options.updateSummary;
+    this.updateReleaseUrl = this.options.updateReleaseUrl;
+    this.ignoreCommands = new Set(this.options.ignoreCommands);
+    this.entities = new FakeEntities({
+      update: {
+        currentVersion: this.updateCurrentVersion,
+        latestVersion: this.updateLatestVersion,
+        title: this.updateTitle,
+        summary: this.updateSummary,
+        releaseUrl: this.updateReleaseUrl,
+      },
+      extra: this.options.extraEntities,
+    });
     this.fetchAudio = this.options.fetchAudio;
     this.followUpAudio = this.options.followUpAudio;
     this.endOfRequest = this.options.endOfRequest;
@@ -377,6 +425,104 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
 
   resetEntityStates(): void {
     this.entities.reset();
+    // Keep a scenario's firmware configuration after the reset.
+    this.entities.setUpdateState({
+      inProgress: false,
+      hasProgress: false,
+      progress: 0,
+      currentVersion: this.updateCurrentVersion,
+      latestVersion: this.updateLatestVersion,
+      title: this.updateTitle,
+      releaseSummary: this.updateSummary,
+      releaseUrl: this.updateReleaseUrl,
+    });
+  }
+
+  /** The e2e control server's knob for firmware scenarios. */
+  setUpdateConfig(input: {
+    currentVersion?: string;
+    latestVersion?: string;
+    title?: string;
+    summary?: string;
+    releaseUrl?: string;
+  }): boolean {
+    if (input.currentVersion !== undefined) this.updateCurrentVersion = input.currentVersion;
+    if (input.latestVersion !== undefined) this.updateLatestVersion = input.latestVersion;
+    if (input.title !== undefined) this.updateTitle = input.title;
+    if (input.summary !== undefined) this.updateSummary = input.summary;
+    if (input.releaseUrl !== undefined) this.updateReleaseUrl = input.releaseUrl;
+    const entity = this.entities.updateEntity();
+    if (!entity?.state) return false;
+    entity.state = {
+      ...entity.state,
+      currentVersion: this.updateCurrentVersion,
+      latestVersion: this.updateLatestVersion,
+      title: this.updateTitle,
+      releaseSummary: this.updateSummary,
+      releaseUrl: this.updateReleaseUrl,
+    };
+    this.broadcastEntity(entity);
+    return true;
+  }
+
+  /** hassmic's "restart": the link drops and comes back a moment later. */
+  private reboot(): void {
+    this.rebootingUntil = Date.now() + this.options.rebootMs;
+    this.dropConnection();
+  }
+
+  /**
+   * hassmic's update thread: a check reports the configured newest build; an
+   * install moves through progress steps and restarts the Echo when done.
+   */
+  private handleUpdateCommand(command: Extract<EntityCommand, { type: 'update' }>): EchoEntity[] {
+    const entity = this.entities.updateEntity();
+    if (!entity?.state) return [];
+    if (command.action === 'check') {
+      entity.state = {
+        ...entity.state,
+        latestVersion: this.updateLatestVersion,
+        title: this.updateTitle,
+        releaseSummary: this.updateSummary,
+        releaseUrl: this.updateReleaseUrl,
+      };
+      return [entity];
+    }
+    const latest = this.updateLatestVersion;
+    if (entity.state.inProgress || entity.state.currentVersion === latest) return [];
+    const progressSteps = [0, 25, 50, 75, 100];
+    const stepMs = Math.max(20, Math.round(this.options.updateInstallMs / progressSteps.length));
+    entity.state = { ...entity.state, inProgress: true, hasProgress: true, progress: 0 };
+    let index = 0;
+    const tick = () => {
+      const progress = progressSteps[index] ?? 100;
+      const current = this.entities.updateEntity();
+      if (!current?.state) return;
+      index += 1;
+      if (progress < 100) {
+        current.state = { ...current.state, inProgress: true, hasProgress: true, progress };
+        this.broadcastEntity(current);
+        setTimeout(tick, stepMs);
+        return;
+      }
+      current.state = {
+        ...current.state,
+        inProgress: false,
+        hasProgress: false,
+        progress: 100,
+        currentVersion: latest,
+        latestVersion: latest,
+      };
+      this.broadcastEntity(current);
+      // Root restarts hassmic after the install, as it does for a push.
+      setTimeout(() => this.reboot(), stepMs);
+    };
+    setTimeout(tick, stepMs);
+    return [entity];
+  }
+
+  private broadcastEntity(entity: EchoEntity): void {
+    for (const message of this.entities.stateMessages([entity])) this.broadcastState(message);
   }
 
   /** Change one state and tell every state subscriber, as hassmic does. */
@@ -666,6 +812,10 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
   }
 
   private onConnection(socket: net.Socket): void {
+    if (Date.now() < this.rebootingUntil) {
+      socket.destroy(); // the Echo is rebooting
+      return;
+    }
     if (this.connections.size >= this.options.maxClients) {
       socket.destroy(); // hassmic: MAX_CLIENTS
       return;
@@ -875,11 +1025,24 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
       case MSG.UPDATE_COMMAND:
       case MSG.EXECUTE_SERVICE: {
         const command = decodeEntityCommand(type, payload);
-        if (command) {
-          for (const entity of this.entities.applyCommand(command)) {
-            for (const message of this.entities.stateMessages([entity])) this.broadcastState(message);
-          }
+        if (!command || this.ignoreCommands.has(command.key)) return;
+        if (command.type === 'update') {
+          for (const entity of this.handleUpdateCommand(command)) this.broadcastEntity(entity);
+          return;
         }
+        if (command.type === 'button') {
+          this.entities.buttonPresses.push(command.key);
+          if (command.key === HASSMIC_KEY.RESTART) this.reboot();
+          else if (command.key === HASSMIC_KEY.RESET) {
+            // core_reset: root forgets state/ and the Wi-Fi networks, then OOBE.
+            this.options.apiKey = null;
+            this.resetEntityStates();
+            this.resetWakeWords();
+            this.reboot();
+          }
+          return;
+        }
+        for (const entity of this.entities.applyCommand(command)) this.broadcastEntity(entity);
         return;
       }
       case MSG.NOISE_ENCRYPTION_SET_KEY_REQUEST: {

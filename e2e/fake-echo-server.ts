@@ -28,6 +28,9 @@ const echoes = await Promise.all(
       nodeName: `e2e-fake-echo-${index}`,
       // Distinct MACs: the MAC is a device's identity, shared only by one row.
       macAddress: `02:00:00:00:00:0${index}`,
+      // Keep the install visible long enough for the UI's 3 s poll to see it
+      // start, then its 500 ms in-progress poll.
+      updateInstallMs: index === KEYED_INDEX ? 6000 : 400,
       ...(index === KEYED_INDEX ? { apiKey: Buffer.from(keyedKey) } : {}),
     });
     await echo.start();
@@ -75,6 +78,36 @@ const control = createServer((request, response) => {
         typeof objectId === 'string' &&
         (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') &&
         echo.setEntityValue(objectId, value);
+      response.writeHead(ok ? 204 : 404).end();
+    });
+    return;
+  }
+  const buttonsMatch = /^\/echo\/(\d+)\/buttons$/.exec(request.url ?? '');
+  if (request.method === 'GET' && buttonsMatch) {
+    const echo = echoes[Number(buttonsMatch[1]) - 1];
+    response
+      .writeHead(echo ? 200 : 404, { 'Content-Type': 'application/json' })
+      .end(JSON.stringify({ presses: echo?.entities.buttonPresses ?? [] }));
+    return;
+  }
+  const updateMatch = /^\/echo\/(\d+)\/update$/.exec(request.url ?? '');
+  if (request.method === 'POST' && updateMatch) {
+    const echo = echoes[Number(updateMatch[1]) - 1];
+    void readJson(request).then((body) => {
+      const { currentVersion, latestVersion, title, summary, releaseUrl } = body as {
+        currentVersion?: string;
+        latestVersion?: string;
+        title?: string;
+        summary?: string;
+        releaseUrl?: string;
+      };
+      const ok = echo?.setUpdateConfig({
+        currentVersion,
+        latestVersion,
+        title,
+        summary,
+        releaseUrl,
+      });
       response.writeHead(ok ? 204 : 404).end();
     });
     return;

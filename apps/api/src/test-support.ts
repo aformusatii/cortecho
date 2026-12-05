@@ -123,6 +123,7 @@ export function createTestRuntime({
   env = {},
   devices: deviceSpecs,
   linkTimeoutMs,
+  confirmTimeoutMs,
   production = false,
   discovery: discoverySpec,
   fetchImpl,
@@ -133,6 +134,8 @@ export function createTestRuntime({
   devices?: TestDevice[];
   /** Short adoption/secure link wait (the tests do not need 10 s). */
   linkTimeoutMs?: number;
+  /** Short state-confirmation wait for entity command tests. */
+  confirmTimeoutMs?: number;
   /** The manager's "this is a production install" signal (reply-address-missing). */
   production?: boolean;
   /** Tests only: replaces fetch for the setup wizard's OpenAI check. */
@@ -218,6 +221,7 @@ export function createTestRuntime({
     tools,
     production,
     linkTimeoutMs,
+    confirmTimeoutMs,
   });
   const discovery = new DiscoveryService({
     devices,

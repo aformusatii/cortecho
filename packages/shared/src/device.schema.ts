@@ -342,6 +342,48 @@ export type SecretEntityValue = {
   value: string;
 };
 
+/**
+ * POST /api/devices/:id/entities/:key/command (R3-R6): one write to the Echo.
+ * The key is in the path; the body names the type so it can be checked against
+ * the live entity before anything is sent.
+ */
+export const echoEntityCommandSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('switch'), state: z.boolean() }),
+  z.object({ type: z.literal('number'), value: z.number().finite() }),
+  z.object({ type: z.literal('select'), option: z.string().trim().min(1) }),
+  z.object({ type: z.literal('button') }),
+  z.object({
+    type: z.literal('light'),
+    state: z.boolean().optional(),
+    brightness: z.number().min(0).max(1).optional(),
+    rgb: z
+      .object({
+        r: z.number().min(0).max(1),
+        g: z.number().min(0).max(1),
+        b: z.number().min(0).max(1),
+      })
+      .optional(),
+    colorBrightness: z.number().min(0).max(1).optional(),
+    /** 35 = RGB (hassmic's only mode). */
+    colorMode: z.number().int().optional(),
+    effect: z.string().trim().min(1).optional(),
+  }),
+  z.object({
+    type: z.literal('media_player'),
+    command: z.enum(['stop', 'mute', 'unmute']).optional(),
+    volume: z.number().min(0).max(1).optional(),
+    mediaUrl: z.string().trim().min(1).max(2000).optional(),
+    announcement: z.boolean().optional(),
+  }),
+  z.object({ type: z.literal('update'), action: z.enum(['check', 'install']) }),
+]);
+export type EchoEntityCommand = z.infer<typeof echoEntityCommandSchema>;
+
+/** What POST .../command returns: the state the Echo reported (never an optimistic one). */
+export type EchoEntityCommandResult = {
+  entity: EchoEntity;
+};
+
 // ---------------------------------------------------------------------------
 // Wake word (R2): the Echo's VoiceAssistantConfigurationResponse, kept live.
 // ---------------------------------------------------------------------------

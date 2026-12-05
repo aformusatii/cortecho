@@ -50,9 +50,42 @@ The `sendspin_pairing_token` text sensor is a secret: the list carries
 `GET /api/devices/:id/entities/:key/secret` returns its value (never cached,
 never logged).
 
-The Echo is still the only writer. M3 adds the command messages (`Switch`,
-`Number`, `Select`, `Light`, `Button`, `MediaPlayer`, `Update`,
-`ExecuteService`); this milestone only reads and renders.
+The Echo is still the only writer of its own state. A person's action (the
+Echo page or the HTTP API) sends one command; nothing is written on connect,
+startup or by a migration.
+
+## Changing the Echo's settings (R3-R6)
+
+The Echo page writes the entities it lists. One route,
+`POST /api/devices/:id/entities/:key/command`, carries a discriminated body
+whose `type` must match the live entity. The app validates against what the
+Echo reported (number min/max/step, select options, light effects/colour modes)
+before sending.
+
+- `SwitchCommandRequest` for switches.
+- `NumberCommandRequest` and `SelectCommandRequest` for their controls.
+- `LightCommandRequest` for the ring: on/off, brightness, RGB colour and
+  `color_mode = 35` (RGB). hassmic applies only the fields that are present;
+  brightness and colour also send `state: true` so the ring comes on.
+- `MediaPlayerCommandRequest` for volume, stop and a URL with the
+  `announcement` flag (speech rather than music). Mute/unmute uses the Echo's
+  `mute` switch when it is listed, as Home Assistant does, and falls back to
+  the media player command otherwise.
+- `ButtonCommandRequest` for `identify`, `stop_ringing` and `end_drop_in`.
+  `restart` and `factory_reset` use the same message behind a confirmation
+  dialog. After a factory reset Cortecho clears its stored key and reconnects
+  plaintext: the Echo is in the same "needs adoption / Secure now" state as a
+  new unkeyed device. Cortecho never sends anything that clears the Echo's key.
+- `UpdateCommandRequest` for firmware: `check` in one click, `install` only
+  after a confirmation dialog. hassmic accepts an install only over the keyed
+  (Noise) link, so the button is disabled on plaintext. Progress is the
+  Echo's `progress` percentage. There is no auto-update.
+
+A stateful write returns only after the Echo sends a state update matching the
+request (switch/number/select/light/media volume/mute/stop), within a few
+seconds; a timeout is `ECHO_UNCONFIRMED`. Commands with no state to report
+(buttons, a media URL, update check/install) are reported as sent. A target
+that already equals the reported value is an idempotent success.
 
 ## Wake word (R2)
 
