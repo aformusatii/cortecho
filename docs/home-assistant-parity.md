@@ -71,7 +71,7 @@ on the Echo.
 | Events and sensors (button, sound, wake, whisper, last heard) | ❌ | R9 |
 | Echo → Home Assistant actions and state requests | ❌ | R10 |
 | Drop In, light ring LEDs (services) | ❌ | R11 |
-| Bluetooth proxy | ❌ | R12 (decision) |
+| Bluetooth proxy | ❌ | R12 (out of scope) |
 
 ## 4. Requirements
 
@@ -175,7 +175,7 @@ on the Echo.
   and the turn's tool snapshot, like every other tool.
 - **Expose list:** per entity, the owner chooses whether the voice agent may
   control it (Home Assistant's "Expose" switch). It is stored in SQLite (one
-  row per device + `object_id`; a migration that only adds). The defaults
+  row per device + `object_id`; a migration that only adds). The defaults (D3)
   follow Home Assistant's: the light, switches and the media player are
   exposed; numbers, selects, buttons, the wake-word selects and the firmware
   update are not, until the owner exposes them. Secrets are never exposed.
@@ -214,7 +214,8 @@ on the Echo.
 - `last_request_whispered`: give the turn's prompt a line when the request was
   whispered, so the model can answer quietly, as hassmic's guide suggests for
   Home Assistant's prompt template.
-- Automations on events (Home Assistant's triggers) are an open question (§6).
+- Automations on events (Home Assistant's triggers) are out of scope for now
+  (decision D1, §6). Events are recorded and shown, nothing reacts to them.
 
 ### R10. Echo → Home Assistant actions and state requests
 
@@ -242,12 +243,12 @@ on the Echo.
 - `light_ring_leds`: the owner can set the ring LED by LED (a colour per LED)
   from the Echo page while the per-LED feature is on.
 
-### R12. Bluetooth proxy (decision needed)
+### R12. Bluetooth proxy (out of scope)
 
 Home Assistant uses the Echo as a Bluetooth proxy for its own Bluetooth
 integrations (sensors, locks). Cortecho has no Bluetooth integrations, so there
-is nothing to proxy for. Proposal: out of scope until Cortecho has a reason to
-talk Bluetooth, and listed here so the gap is known.
+is nothing to proxy for. Out of scope (decision D2, §6). Cortecho sends no
+Bluetooth proxy messages. It's listed here so the gap is known.
 
 ## 5. Constraints (from AGENTS.md, restated for this work)
 
@@ -263,14 +264,17 @@ talk Bluetooth, and listed here so the gap is known.
   Entity commands are separate from the voice run and never block a turn.
 - Tests use `FakeEcho`. Trying writes on the real Echo is the owner's call.
 
-## 6. Open questions
+## 6. Owner decisions (2026-11-29)
 
-1. **Automations:** Home Assistant users trigger automations on the Echo's
-   events (button press, sound detected, timer ringing too long). Does
-   Cortecho get a small rule engine, webhooks on events, or neither?
-2. **R12 Bluetooth proxy:** out of scope as proposed?
-3. **Expose defaults (R7):** follow Home Assistant exactly as written, or
-   expose the volume numbers too ("set the alarm volume to 3")?
+1. **D1, automations: out of scope for now.** Home Assistant users trigger
+   automations on the Echo's events (button press, sound detected, timer
+   ringing too long). Cortecho records and shows the events (R9) but gets no
+   rule engine and no webhooks on them.
+2. **D2, Bluetooth proxy: out of scope** (R12).
+3. **D3, Expose defaults: as Home Assistant does** (R7). The light, switches
+   and the media player are exposed. Numbers (volumes, equalizer), selects
+   (the wake word too), buttons and the firmware update are not, until the
+   owner exposes them.
 
 ## 7. Milestones
 
