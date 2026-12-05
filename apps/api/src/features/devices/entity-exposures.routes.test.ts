@@ -1,6 +1,7 @@
 import type { ApiErrorBody, EchoEntitiesDocument, EntityExposureResult } from '@cortecho/shared';
 import { afterEach, describe, expect, it } from 'vitest';
-import { FakeEcho } from '../../esphome/fake-echo.ts';
+import { FakeEcho, type FakeEchoOptions } from '../../esphome/fake-echo.ts';
+import { ALL_FAKE_ENTITY_FEATURES } from '../../esphome/fake-echo-entities.ts';
 import { createTestRuntime, waitUntil } from '../../test-support.ts';
 
 let ctx: ReturnType<typeof createTestRuntime> | null = null;
@@ -16,8 +17,10 @@ afterEach(async () => {
 
 const json = <T>(response: Response) => response.json() as Promise<T>;
 
-async function connected(): Promise<{ runtime: NonNullable<typeof ctx>; id: number }> {
-  echo = new FakeEcho({ timing: 'fast' });
+async function connected(
+  options: FakeEchoOptions = {},
+): Promise<{ runtime: NonNullable<typeof ctx>; id: number }> {
+  echo = new FakeEcho({ timing: 'fast', ...options });
   const port = await echo.start();
   ctx = createTestRuntime({ devices: [{ name: 'Kitchen', port }] });
   await ctx.startDevices();
@@ -72,16 +75,31 @@ describe('R7 Expose list', () => {
       // switch marked config is not exposed just because it is a switch.
       wake_sound: false,
       led_auto_brightness: false,
-      adaptive_brightness: false,
       // R9/R11: event entities and the Drop In service are exposable (off by
       // default); other services are not.
-      wake_word: false,
+      drop_in_result: false,
       drop_in: false,
     });
     // Secrets and internal services are not exposable at all.
     expect(current.exposures.sendspin_pairing_token).toBeUndefined();
     expect(current.exposures.arbitration_key).toBeUndefined();
     expect(current.exposures.light_ring_leds).toBeUndefined();
+  });
+
+  it('defaults the feature-gated entities like Home Assistant when hassmic lists them', async () => {
+    const { runtime, id } = await connected({ features: ALL_FAKE_ENTITY_FEATURES });
+    const current = await document(runtime, id);
+    expect(current.exposures).toMatchObject({
+      // R9: a feature-gated event entity is exposable and off by default.
+      wake_word: false,
+      sound: false,
+      // A config switch stays unexposed even when the feature is on.
+      adaptive_brightness: false,
+      illuminance: false,
+      assistant_volume: false,
+      bluetooth_speaker: false,
+      wifi_motion: false,
+    });
   });
 
   it('stores an owner change and reports it back without an optimistic value', async () => {

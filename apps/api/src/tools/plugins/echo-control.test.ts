@@ -169,6 +169,19 @@ describe('echo_control tool', () => {
 
   it('exposes read-only sensors for get questions', async () => {
     const { runtime, id } = await oneEcho();
+    runtime.exposures.set(id, 'arbitration_peers', true);
+    expect(description(id)).toContain('arbitration_peers');
+
+    const result = await control(id, { entity: 'arbitration_peers', action: 'get' });
+    expect(result.ok).toBe(true);
+    expect(json(result.output)).toMatchObject({
+      entity: 'arbitration_peers',
+      state: { unit: null },
+    });
+  });
+
+  it('exposes the feature-gated light sensor when hassmic lists it', async () => {
+    const { runtime, id } = await oneEcho({ features: { lightSensor: true } });
     runtime.exposures.set(id, 'illuminance', true);
     expect(description(id)).toContain('illuminance');
 

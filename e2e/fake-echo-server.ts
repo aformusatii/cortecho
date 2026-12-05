@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { FakeEcho } from '../apps/api/src/esphome/fake-echo.ts';
+import { ALL_FAKE_ENTITY_FEATURES } from '../apps/api/src/esphome/fake-echo-entities.ts';
 import { FAKE_ECHO_CONTROL_PORT, FAKE_ECHO_KEY, FAKE_ECHO_PORTS } from './fake-echo-config.ts';
 
 // Four local hassmic stand-ins for the e2e run, plus a tiny control server.
@@ -31,6 +32,9 @@ const echoes = await Promise.all(
       // Keep the install visible long enough for the UI's 3 s poll to see it
       // start, then its 500 ms in-progress poll.
       updateInstallMs: index === KEYED_INDEX ? 6000 : 400,
+      // The e2e Echo is hassmic with every feature on: every settings group
+      // and every read-only report is on screen (and in the screenshots).
+      features: ALL_FAKE_ENTITY_FEATURES,
       ...(index === KEYED_INDEX ? { apiKey: Buffer.from(keyedKey) } : {}),
     });
     await echo.start();

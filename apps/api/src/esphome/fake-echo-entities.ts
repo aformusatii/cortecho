@@ -75,6 +75,8 @@ type CommonOptions = {
   category?: EchoEntityCategory;
   deviceClass?: string;
   disabled?: boolean;
+  /** The one secret hassmic lists (the Sendspin token). */
+  secret?: boolean;
 };
 
 function common(key: number, objectId: string, name: string, options: CommonOptions = {}) {
@@ -86,7 +88,7 @@ function common(key: number, objectId: string, name: string, options: CommonOpti
     entityCategory: options.category ?? 'none',
     deviceClass: options.deviceClass ?? null,
     disabledByDefault: options.disabled ?? false,
-    secret: false,
+    secret: options.secret ?? false,
   };
 }
 
@@ -140,7 +142,7 @@ function number(
   max: number,
   step: number,
   state: number,
-  options: CommonOptions = {},
+  options: CommonOptions & { mode?: number } = {},
 ): Entity<'number'> {
   return {
     ...common(key, objectId, name, options),
@@ -149,7 +151,7 @@ function number(
     min,
     max,
     step,
-    mode: 2,
+    mode: options.mode ?? 2,
     state,
   };
 }
@@ -168,12 +170,68 @@ function event(
   return { ...common(key, objectId, name, options), type: 'event', eventTypes, state: null };
 }
 
-function service(key: number, objectId: string, args: string[], description: string): Entity<'service'> {
+function service(
+  key: number,
+  objectId: string,
+  args: { name: string; type: number }[],
+  description: string,
+): Entity<'service'> {
   return {
     ...common(key, objectId, objectId),
     type: 'service',
-    args: args.map((name) => ({ name, type: 3 })),
+    args,
     description,
+  };
+}
+
+/**
+ * hassmic's feature gates for the entities it lists only when the owner turns
+ * the feature on. The names follow the settings in proto_esphome.c. The real
+ * Echos on stage have all of them off; `ALL_FAKE_ENTITY_FEATURES` is the
+ * simulator's "every feature on" (the e2e Echo).
+ */
+export type FakeEntityFeatures = {
+  /** The separate assistant/sounds/timer/call volume numbers. */
+  separateVolumes?: boolean;
+  /** The `wake_word` event entity. */
+  wakeEvents?: boolean;
+  /** The `sound` event entity (sound detection). */
+  soundDetection?: boolean;
+  /** `last_heard` and `last_reply` (the request/reply text sensors). */
+  requestText?: boolean;
+  /** The `illuminance` light sensor. */
+  lightSensor?: boolean;
+  /** Adaptive brightness, screen brightness and its adjustment. */
+  screen?: boolean;
+  /** The Bluetooth speaker switches, status and delay. */
+  bluetoothSpeaker?: boolean;
+  /** Wi-Fi motion and its sensitivity. */
+  wifiMotion?: boolean;
+};
+
+export type ResolvedFakeEntityFeatures = Required<FakeEntityFeatures>;
+
+export const ALL_FAKE_ENTITY_FEATURES: ResolvedFakeEntityFeatures = {
+  separateVolumes: true,
+  wakeEvents: true,
+  soundDetection: true,
+  requestText: true,
+  lightSensor: true,
+  screen: true,
+  bluetoothSpeaker: true,
+  wifiMotion: true,
+};
+
+function resolveFeatures(features: FakeEntityFeatures = {}): ResolvedFakeEntityFeatures {
+  return {
+    separateVolumes: features.separateVolumes ?? false,
+    wakeEvents: features.wakeEvents ?? false,
+    soundDetection: features.soundDetection ?? false,
+    requestText: features.requestText ?? false,
+    lightSensor: features.lightSensor ?? false,
+    screen: features.screen ?? false,
+    bluetoothSpeaker: features.bluetoothSpeaker ?? false,
+    wifiMotion: features.wifiMotion ?? false,
   };
 }
 
@@ -182,6 +240,8 @@ function service(key: number, objectId: string, args: string[], description: str
  * the simulator's Echo: the app must never special-case these names.
  */
 export type FakeEntitiesOptions = {
+  /** The owner's hassmic feature gates (default: all off, as on the real Echos). */
+  features?: FakeEntityFeatures;
   /** The firmware entity's initial state; the Echo's update thread changes it. */
   update?: {
     currentVersion: string;
@@ -419,14 +479,14 @@ export class FakeEntities {
 
 function defaultLight(): EchoLightState {
   return {
-    on: true,
-    brightness: 0.8,
+    on: false,
+    brightness: 1,
     colorMode: 35,
     colorBrightness: 1,
     red: 1,
-    green: 0.6,
-    blue: 0.2,
-    effect: 'Solid',
+    green: 1,
+    blue: 1,
+    effect: 'None',
   };
 }
 
@@ -436,6 +496,7 @@ function defaultMedia(): EchoMediaPlayerState {
 
 function catalogue(options: FakeEntitiesOptions = {}): EchoEntity[] {
   const update = options.update;
+  const features = resolveFeatures(options.features);
   const entities: EchoEntity[] = [
     {
       ...common(1, 'media_player', 'Media Player'),
@@ -464,49 +525,75 @@ function catalogue(options: FakeEntitiesOptions = {}): EchoEntity[] {
         icon: 'mdi:key-link',
         category: 'diagnostic',
         disabled: true,
+        secret: true,
       },
     ),
     switchEntity(HASSMIC_KEY.WAKE_SOUND, 'wake_sound', 'Wake sound', true, {
       icon: 'mdi:bell-ring',
       category: 'config',
     }),
-    event(HASSMIC_KEY.SOUND, 'sound', 'Sound', ['speech', 'alarm', 'dog'], {
-      icon: 'mdi:waveform',
-    }),
-    event(HASSMIC_KEY.BUTTON, 'button', 'Button', ['single', 'double', 'long'], {
-      icon: 'mdi:gesture-tap-button',
-      deviceClass: 'button',
-    }),
-    event(HASSMIC_KEY.WAKE, 'wake_word', 'Wake word', ['computer', 'alexa'], {
-      icon: 'mdi:account-voice',
-    }),
+    ...(features.soundDetection
+      ? [event(HASSMIC_KEY.SOUND, 'sound', 'Sound', ['speech', 'alarm', 'dog'], { icon: 'mdi:waveform' })]
+      : []),
+    ...(features.wakeEvents
+      ? [
+          event(HASSMIC_KEY.WAKE, 'wake_word', 'Wake word', ['computer', 'alexa'], {
+            icon: 'mdi:account-voice',
+          }),
+        ]
+      : []),
+    event(
+      HASSMIC_KEY.BUTTON,
+      'button',
+      'Button',
+      ['action', 'action_hold', 'volume_up', 'volume_up_hold', 'volume_down', 'volume_down_hold'],
+      {
+        icon: 'mdi:gesture-tap-button',
+        deviceClass: 'button',
+      },
+    ),
     switchEntity(HASSMIC_KEY.BT_PAIRING, 'bluetooth_pairing', 'Bluetooth pairing', false, {
       icon: 'mdi:bluetooth-connect',
     }),
-    switchEntity(HASSMIC_KEY.BT_OUT_SEARCH, 'bluetooth_speaker_search', 'Bluetooth speaker search', false, {
-      icon: 'mdi:speaker-wireless',
-    }),
-    switchEntity(HASSMIC_KEY.BT_OUT, 'play_on_bluetooth_speaker', 'Play on Bluetooth speaker', false, {
-      icon: 'mdi:speaker-bluetooth',
-    }),
-    text(HASSMIC_KEY.BT_OUT_STATUS, 'bluetooth_speaker', 'Bluetooth speaker', 'No speaker', {
-      icon: 'mdi:speaker',
-    }),
-    number(
-      HASSMIC_KEY.BT_OUT_DELAY,
-      'bluetooth_speaker_delay',
-      'Bluetooth speaker delay',
-      'ms',
-      0,
-      1000,
-      10,
-      0,
-      {
-        icon: 'mdi:timer-sand',
-        category: 'config',
-      },
+    ...(features.bluetoothSpeaker
+      ? [
+          switchEntity(
+            HASSMIC_KEY.BT_OUT_SEARCH,
+            'bluetooth_speaker_search',
+            'Bluetooth speaker search',
+            false,
+            {
+              icon: 'mdi:speaker-wireless',
+            },
+          ),
+          switchEntity(HASSMIC_KEY.BT_OUT, 'play_on_bluetooth_speaker', 'Play on Bluetooth speaker', false, {
+            icon: 'mdi:speaker-bluetooth',
+          }),
+          text(HASSMIC_KEY.BT_OUT_STATUS, 'bluetooth_speaker', 'Bluetooth speaker', 'No speaker', {
+            icon: 'mdi:speaker',
+          }),
+          number(
+            HASSMIC_KEY.BT_OUT_DELAY,
+            'bluetooth_speaker_delay',
+            'Bluetooth speaker delay',
+            'ms',
+            0,
+            1000,
+            10,
+            0,
+            { icon: 'mdi:timer-sand', category: 'config' },
+          ),
+        ]
+      : []),
+    service(
+      HASSMIC_KEY.ARB_SERVICE,
+      'arbitration_key',
+      [
+        { name: 'network', type: 3 },
+        { name: 'key', type: 3 },
+      ],
+      'Used by other Echos (wake word arbitration), not by people',
     ),
-    service(HASSMIC_KEY.ARB_SERVICE, 'arbitration_key', ['network', 'key'], 'Used by other Echos'),
     sensor(HASSMIC_KEY.ARB_PEERS, 'arbitration_peers', 'Arbitration peers', null, 2, {
       icon: 'mdi:access-point-network',
       category: 'diagnostic',
@@ -514,27 +601,32 @@ function catalogue(options: FakeEntitiesOptions = {}): EchoEntity[] {
     binary(HASSMIC_KEY.WHISPERED, 'last_request_whispered', 'Last request whispered', null, {
       icon: 'mdi:account-voice',
     }),
-    text(HASSMIC_KEY.LAST_HEARD, 'last_heard', 'Last heard', '', { icon: 'mdi:account-voice' }),
-    text(HASSMIC_KEY.LAST_REPLY, 'last_reply', 'Last reply', '', {
-      icon: 'mdi:message-reply-text',
-    }),
-    binary(HASSMIC_KEY.WIFI_MOTION, 'wifi_motion', 'Wi-Fi motion (experimental)', false, {
-      icon: 'motion',
-    }),
-    number(
-      HASSMIC_KEY.WIFI_MOTION_SENS,
-      'wifi_motion_sensitivity',
-      'Wi-Fi motion sensitivity (experimental)',
-      '',
-      0,
-      100,
-      1,
-      50,
-      { icon: 'mdi:tune', category: 'config' },
-    ),
+    ...(features.requestText
+      ? [
+          text(HASSMIC_KEY.LAST_HEARD, 'last_heard', 'Last heard', '', { icon: 'mdi:account-voice' }),
+          text(HASSMIC_KEY.LAST_REPLY, 'last_reply', 'Last reply', '', { icon: 'mdi:message-reply-text' }),
+        ]
+      : []),
+    ...(features.wifiMotion
+      ? [
+          binary(HASSMIC_KEY.WIFI_MOTION, 'wifi_motion', 'Wi-Fi motion (experimental)', false, {
+            icon: 'motion',
+          }),
+          number(
+            HASSMIC_KEY.WIFI_MOTION_SENS,
+            'wifi_motion_sensitivity',
+            'Wi-Fi motion sensitivity (experimental)',
+            '',
+            0,
+            100,
+            1,
+            50,
+            { icon: 'mdi:tune', category: 'config' },
+          ),
+        ]
+      : []),
     binary(HASSMIC_KEY.TIMER_RINGING, 'timer_ringing', 'Timer ringing', false, {
       icon: 'mdi:timer-alert',
-      category: 'diagnostic',
     }),
     text(HASSMIC_KEY.TIMER_NAMES, 'ringing_timers', 'Ringing timers', '', {
       icon: 'mdi:timer-outline',
@@ -542,22 +634,24 @@ function catalogue(options: FakeEntitiesOptions = {}): EchoEntity[] {
     }),
     text(HASSMIC_KEY.NEXT_TIMER_NAME, 'next_timer_name', 'Next timer name', '', {
       icon: 'mdi:timer-outline',
-      category: 'diagnostic',
     }),
     sensor(HASSMIC_KEY.NEXT_TIMER_LENGTH, 'next_timer_length', 'Next timer length', 's', null, {
       icon: 'mdi:timer-cog-outline',
-      category: 'diagnostic',
       deviceClass: 'duration',
     }),
     text(HASSMIC_KEY.NEXT_TIMER, 'next_timer', 'Next timer', '', {
       icon: 'mdi:timer-sand',
-      category: 'diagnostic',
       deviceClass: 'timestamp',
     }),
     button(HASSMIC_KEY.TIMER_STOP, 'stop_ringing', 'Stop ringing', {
       icon: 'mdi:timer-off-outline',
     }),
-    service(HASSMIC_KEY.DROPIN_SERVICE, 'drop_in', ['target'], 'Drop in on another Echo'),
+    service(
+      HASSMIC_KEY.DROPIN_SERVICE,
+      'drop_in',
+      [{ name: 'target', type: 3 }],
+      'Drop in on another Echo: its name ("Echo Dot 3 5695c4", as the device was first named) or node',
+    ),
     text(HASSMIC_KEY.DROPIN_PEER, 'drop_in_with', 'Drop In with', '', {
       icon: 'mdi:account-voice',
     }),
@@ -571,7 +665,22 @@ function catalogue(options: FakeEntitiesOptions = {}): EchoEntity[] {
       HASSMIC_KEY.DROPIN_RESULT,
       'drop_in_result',
       'Drop In result',
-      ['connected', 'refused', 'no_answer'],
+      [
+        'connected',
+        'ringing',
+        'busy',
+        'do_not_disturb',
+        'microphones_off',
+        'drop_in_off',
+        'declined',
+        'not_answered',
+        'no_answer',
+        'not_found',
+        'busy_here',
+        'microphones_off_here',
+        'cancelled',
+        'failed',
+      ],
       { icon: 'mdi:phone-check' },
     ),
     text(HASSMIC_KEY.WEB_URL, 'web_ui_address', 'Web UI address', 'http://127.0.0.1:28931', {
@@ -612,65 +721,73 @@ function catalogue(options: FakeEntitiesOptions = {}): EchoEntity[] {
       ...common(HASSMIC_KEY.LIGHT, 'light_ring', 'Light ring', { icon: 'mdi:circle-slice-8' }),
       type: 'light',
       colorModes: [35],
-      effects: ['Solid', 'Rainbow'],
+      effects: ['None', 'Pulse', 'Spin', 'Blink', 'Rainbow'],
       state: defaultLight(),
     },
-    number(HASSMIC_KEY.RING_FILL, 'light_ring_fill', 'Light ring fill', '%', 0, 100, 1, 0, {
+    number(HASSMIC_KEY.RING_FILL, 'light_ring_fill', 'Light ring fill', '%', 0, 100, 1, 100, {
       icon: 'mdi:circle-slice-5',
-      category: 'config',
     }),
     number(HASSMIC_KEY.RING_ROTATION, 'light_ring_rotation', 'Light ring rotation', 'LEDs', 0, 11, 1, 0, {
       icon: 'mdi:rotate-right',
       category: 'config',
+      mode: 1,
     }),
     service(
       HASSMIC_KEY.RING_LEDS,
       'light_ring_leds',
-      ['colors'],
-      'The light ring LED by LED: "#rrggbb" each',
+      [{ name: 'colors', type: 7 }],
+      'The light ring LED by LED: "#rrggbb" each, "" for dark, from where its fill starts',
     ),
-    sensor(HASSMIC_KEY.LUX, 'illuminance', 'Illuminance', 'lx', 120, {
-      deviceClass: 'illuminance',
-    }),
+    ...(features.lightSensor
+      ? [sensor(HASSMIC_KEY.LUX, 'illuminance', 'Illuminance', 'lx', 120, { deviceClass: 'illuminance' })]
+      : []),
     switchEntity(HASSMIC_KEY.LED_AUTO, 'led_auto_brightness', 'LED auto brightness', true, {
       icon: 'mdi:brightness-auto',
       category: 'config',
     }),
-    number(HASSMIC_KEY.LED_BRIGHTNESS, 'led_brightness', 'LED brightness', '%', 0, 100, 1, 50, {
+    number(HASSMIC_KEY.LED_BRIGHTNESS, 'led_brightness', 'LED brightness', '%', 0, 100, 1, 0, {
       icon: 'mdi:brightness-6',
       category: 'config',
     }),
-    switchEntity(HASSMIC_KEY.SCR_AUTO, 'adaptive_brightness', 'Adaptive brightness', true, {
-      icon: 'mdi:brightness-auto',
-      category: 'config',
-    }),
-    number(HASSMIC_KEY.SCR_LEVEL, 'screen_brightness', 'Screen brightness', '%', 1, 100, 1, 70, {
-      icon: 'mdi:brightness-6',
-      category: 'config',
-    }),
-    number(
-      HASSMIC_KEY.SCR_ADJUST,
-      'adaptive_brightness_adjustment',
-      'Adaptive brightness adjustment',
-      '',
-      -100,
-      100,
-      1,
-      0,
-      { icon: 'mdi:brightness-percent', category: 'config' },
-    ),
-    number(HASSMIC_KEY.ASSIST_VOLUME, 'assistant_volume', 'Assistant volume', '%', 0, 100, 1, 60, {
-      icon: 'mdi:account-voice',
-    }),
-    number(HASSMIC_KEY.SOUNDS_VOLUME, 'sounds_volume', 'Sounds volume', '%', 0, 100, 1, 80, {
-      icon: 'mdi:bell-ring-outline',
-    }),
-    number(HASSMIC_KEY.TIMER_VOLUME, 'timer_volume', 'Timer volume', '%', 0, 100, 1, 70, {
-      icon: 'mdi:timer-outline',
-    }),
-    number(HASSMIC_KEY.CALL_VOLUME, 'call_volume', 'Call volume', '%', 0, 100, 1, 50, {
-      icon: 'mdi:phone-in-talk',
-    }),
+    ...(features.screen
+      ? [
+          switchEntity(HASSMIC_KEY.SCR_AUTO, 'adaptive_brightness', 'Adaptive brightness', true, {
+            icon: 'mdi:brightness-auto',
+            category: 'config',
+          }),
+          number(HASSMIC_KEY.SCR_LEVEL, 'screen_brightness', 'Screen brightness', '%', 1, 100, 1, 70, {
+            icon: 'mdi:brightness-6',
+            category: 'config',
+          }),
+          number(
+            HASSMIC_KEY.SCR_ADJUST,
+            'adaptive_brightness_adjustment',
+            'Adaptive brightness adjustment',
+            '',
+            -100,
+            100,
+            1,
+            0,
+            { icon: 'mdi:brightness-percent', category: 'config' },
+          ),
+        ]
+      : []),
+    ...(features.separateVolumes
+      ? [
+          number(HASSMIC_KEY.ASSIST_VOLUME, 'assistant_volume', 'Assistant volume', '%', 0, 100, 1, 60, {
+            icon: 'mdi:account-voice',
+          }),
+          number(HASSMIC_KEY.SOUNDS_VOLUME, 'sounds_volume', 'Sounds volume', '%', 0, 100, 1, 80, {
+            icon: 'mdi:bell-ring-outline',
+          }),
+          number(HASSMIC_KEY.TIMER_VOLUME, 'timer_volume', 'Timer volume', '%', 0, 100, 1, 70, {
+            icon: 'mdi:timer-outline',
+          }),
+          number(HASSMIC_KEY.CALL_VOLUME, 'call_volume', 'Call volume', '%', 0, 100, 1, 50, {
+            icon: 'mdi:phone-in-talk',
+          }),
+        ]
+      : []),
   ];
   if (update) {
     const firmware = entities.find((entity) => entity.objectId === 'firmware');

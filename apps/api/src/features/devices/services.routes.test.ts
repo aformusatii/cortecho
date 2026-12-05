@@ -101,7 +101,7 @@ const post = (body: unknown): RequestInit => ({
 
 describe('R9 GET /api/devices/:id/events', () => {
   it('records events with a receipt time, newest first, repeats included', async () => {
-    const { echo, id } = await oneEcho();
+    const { echo, id } = await oneEcho({ features: { wakeEvents: true } });
     expect((await json<EchoEventsDocument>(`/api/devices/${id}/events`)).body.events).toEqual([]);
 
     echo.emitEvent('button', 'single');
@@ -119,6 +119,17 @@ describe('R9 GET /api/devices/:id/events', () => {
     for (const event of body.events) expect(Number.isNaN(Date.parse(event.at))).toBe(false);
 
     expect((await json('/api/devices/999/events')).status).toBe(404);
+  });
+
+  it('records Drop In results, which the real Echos always list', async () => {
+    const { echo, id } = await oneEcho();
+    expect(echo.emitEvent('drop_in_result', 'connected')).toBe(true);
+    await waitUntil(() => ctx?.devices.eventsDocument(id).events.length === 1);
+
+    const { body } = await json<EchoEventsDocument>(`/api/devices/${id}/events`);
+    expect(body.events.map((event) => [event.objectId, event.eventType])).toEqual([
+      ['drop_in_result', 'connected'],
+    ]);
   });
 });
 

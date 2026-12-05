@@ -5,7 +5,8 @@ import type {
   WakeWordDocument,
 } from '@cortecho/shared';
 import { afterEach, describe, expect, it } from 'vitest';
-import { FakeEcho } from '../../esphome/fake-echo.ts';
+import { FakeEcho, type FakeEchoOptions } from '../../esphome/fake-echo.ts';
+import { ALL_FAKE_ENTITY_FEATURES } from '../../esphome/fake-echo-entities.ts';
 import { createTestRuntime, waitUntil } from '../../test-support.ts';
 
 let ctx: ReturnType<typeof createTestRuntime> | null = null;
@@ -21,8 +22,10 @@ afterEach(async () => {
 
 const json = <T>(response: Response) => response.json() as Promise<T>;
 
-async function connected(): Promise<{ runtime: NonNullable<typeof ctx>; id: number }> {
-  echo = new FakeEcho();
+async function connected(
+  options: FakeEchoOptions = {},
+): Promise<{ runtime: NonNullable<typeof ctx>; id: number }> {
+  echo = new FakeEcho(options);
   const port = await echo.start();
   ctx = createTestRuntime({ devices: [{ name: 'Kitchen', port }] });
   await ctx.startDevices();
@@ -44,7 +47,7 @@ describe('GET /api/devices/:id/entities', () => {
     expect(response.status).toBe(200);
     const document = await json<EchoEntitiesDocument>(response);
     expect(document).toMatchObject({ connected: true, listed: true });
-    expect(document.entities.length).toBeGreaterThan(40);
+    expect(document.entities.length).toBe(35);
 
     const mute = document.entities.find((entity) => entity.objectId === 'mute');
     expect(mute).toMatchObject({ type: 'switch', state: false, entityCategory: 'none' });
@@ -67,6 +70,27 @@ describe('GET /api/devices/:id/entities', () => {
       const current = runtime.devices.entitiesDocument(id).entities.find((entity) => entity.key === mute.key);
       return current?.type === 'switch' && current.state === true;
     });
+  });
+
+  it('lists the feature-gated hassmic entities when the owner turns them on', async () => {
+    const { runtime, id } = await connected({ features: ALL_FAKE_ENTITY_FEATURES });
+    const document = await json<EchoEntitiesDocument>(
+      await runtime.app.request(`/api/devices/${id}/entities`),
+    );
+    expect(document.entities.length).toBe(53);
+    for (const objectId of [
+      'sound',
+      'wake_word',
+      'last_heard',
+      'last_reply',
+      'illuminance',
+      'assistant_volume',
+      'adaptive_brightness',
+      'bluetooth_speaker',
+      'wifi_motion',
+    ]) {
+      expect(document.entities.some((entity) => entity.objectId === objectId)).toBe(true);
+    }
   });
 
   it('returns an empty document when the Echo is offline, and 404 for an unknown Echo', async () => {

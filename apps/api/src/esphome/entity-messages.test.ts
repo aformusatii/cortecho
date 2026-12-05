@@ -8,11 +8,11 @@ import {
   encodeEntityListMessage,
   encodeEntityStateMessage,
 } from './entity-messages.ts';
-import { FakeEntities } from './fake-echo-entities.ts';
+import { ALL_FAKE_ENTITY_FEATURES, FakeEntities } from './fake-echo-entities.ts';
 import { MSG } from './messages.ts';
 
 describe('entity list round trips', () => {
-  const entities = new FakeEntities().list();
+  const entities = new FakeEntities({ features: ALL_FAKE_ENTITY_FEATURES }).list();
 
   for (const entity of entities) {
     it(`${entity.type} ${entity.objectId}`, () => {
@@ -44,7 +44,7 @@ describe('entity list round trips', () => {
 
 describe('entity state round trips', () => {
   it('decodes every state hassmic sends', () => {
-    const entities = new FakeEntities().list();
+    const entities = new FakeEntities({ features: ALL_FAKE_ENTITY_FEATURES }).list();
     for (const entity of entities) {
       const message = encodeEntityStateMessage(entity);
       if (!message) {

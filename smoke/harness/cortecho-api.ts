@@ -4,6 +4,7 @@ import type {
   EchoEntitiesDocument,
   EchoEntityCommand,
   EchoEntityCommandResult,
+  EchoEventsDocument,
   EchoTimer,
   EchoTimersDocument,
   EntityExposureResult,
@@ -15,6 +16,8 @@ import type {
   TimerStart,
   Turn,
   VoiceSampleRequest,
+  WakeWordDocument,
+  WakeWordSet,
 } from '@cortecho/shared';
 
 /**
@@ -171,6 +174,24 @@ export class CortechoApi {
     return this.request<{ ringing: boolean }>(`/api/devices/${deviceId}/timers/stop-ringing`, {
       method: 'POST',
     });
+  }
+
+  /** R2: the wake words the Echo offers and which ones listen now. */
+  wakeWord(deviceId: number): Promise<WakeWordDocument> {
+    return this.request<WakeWordDocument>(`/api/devices/${deviceId}/wake-word`);
+  }
+
+  setWakeWord(deviceId: number, active: string[]): Promise<WakeWordDocument> {
+    const body: WakeWordSet = { active };
+    return this.request<WakeWordDocument>(`/api/devices/${deviceId}/wake-word`, {
+      ...this.json(body),
+      method: 'PUT',
+    });
+  }
+
+  /** R9: the Echo's recent event entities, newest first. */
+  events(deviceId: number): Promise<EchoEventsDocument> {
+    return this.request<EchoEventsDocument>(`/api/devices/${deviceId}/events`);
   }
 
   say(text: string, { deviceId, all }: { deviceId?: number; all?: boolean } = {}): Promise<SayResponse> {

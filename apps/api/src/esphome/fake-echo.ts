@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import type { EchoEntity } from '@cortecho/shared';
 import { decodeEntityCommand, type EntityCommand } from './entity-messages.ts';
-import { FakeEntities, HASSMIC_KEY } from './fake-echo-entities.ts';
+import { FakeEntities, type FakeEntityFeatures, HASSMIC_KEY } from './fake-echo-entities.ts';
 import {
   type ApiMessage,
   encodeNoiseFrame,
@@ -140,6 +140,8 @@ export type FakeEchoOptions = {
   maxActiveWakeWords?: number;
   /** false = list no entities (for the empty-UI test); default true. */
   realisticEntities?: boolean;
+  /** hassmic's feature gates for the entities it lists only when they are on (default: all off). */
+  features?: FakeEntityFeatures;
   /** The firmware entity's versions and notes (defaults: up to date at 2026.11.08). */
   updateCurrentVersion?: string;
   updateLatestVersion?: string;
@@ -394,6 +396,7 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
       activeWakeWords: [],
       maxActiveWakeWords: 2,
       realisticEntities: true,
+      features: {},
       updateCurrentVersion: '2026.11.08',
       updateLatestVersion: '2026.11.08',
       updateTitle: 'hassmic',
@@ -425,6 +428,7 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
         summary: this.updateSummary,
         releaseUrl: this.updateReleaseUrl,
       },
+      features: this.options.features,
       extra: this.options.extraEntities,
     });
     this.fetchAudio = this.options.fetchAudio;

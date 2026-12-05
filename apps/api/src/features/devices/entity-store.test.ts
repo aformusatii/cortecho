@@ -5,12 +5,16 @@ import {
   encodeEntityListMessage,
   encodeEntityStateMessage,
 } from '../../esphome/entity-messages.ts';
-import { FakeEntities } from '../../esphome/fake-echo-entities.ts';
+import {
+  ALL_FAKE_ENTITY_FEATURES,
+  FakeEntities,
+  type FakeEntityFeatures,
+} from '../../esphome/fake-echo-entities.ts';
 import { EntityStore } from './entity-store.ts';
 
-function loaded(): EntityStore {
+function loaded(features?: FakeEntityFeatures): EntityStore {
   const store = new EntityStore();
-  for (const entity of new FakeEntities().list()) {
+  for (const entity of new FakeEntities({ features }).list()) {
     const message = encodeEntityListMessage(entity);
     const decoded = decodeEntityListMessage(message.type, message.payload);
     if (decoded) store.upsert(decoded);
@@ -26,12 +30,20 @@ function loaded(): EntityStore {
 
 describe('EntityStore', () => {
   it('keeps the Echo order and duplicate object ids by key', () => {
-    const store = loaded();
+    const store = loaded(ALL_FAKE_ENTITY_FEATURES);
     expect(store.listed).toBe(true);
     expect(store.list().length).toBeGreaterThan(40);
     const dropIn = store.list().filter((entity) => entity.objectId === 'drop_in');
     expect(dropIn).toHaveLength(2);
     expect(new Set(dropIn.map((entity) => entity.key)).size).toBe(2);
+  });
+
+  it('defaults to the real Echos\u2019 list, without the feature-gated entities', () => {
+    const store = loaded();
+    expect(store.list().length).toBe(35);
+    for (const objectId of ['sound', 'wake_word', 'last_heard', 'illuminance', 'assistant_volume']) {
+      expect(store.findByObjectId(objectId)).toBeNull();
+    }
   });
 
   it('masks the pairing token only in publicList', () => {
