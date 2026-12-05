@@ -18,6 +18,7 @@ import {
   decodeVoiceAssistantEvent,
   decodeVoiceAssistantResponse,
   decodeVoiceAssistantSetConfiguration,
+  decodeVoiceAssistantTimerEvent,
   encodeAnnounceFinished,
   encodeDeviceInfo,
   encodeEmpty,
@@ -30,8 +31,10 @@ import {
   VA_EVENT_NAMES,
   VA_FEATURE,
   VA_REQUEST_FLAG,
+  VA_TIMER_EVENT,
   type VaEventData,
   type VoiceAssistantConfiguration,
+  type VoiceAssistantTimerEvent,
   type WakeWordInfo,
 } from './messages.ts';
 import { NoiseResponder } from './noise.ts';
@@ -168,6 +171,18 @@ type FakeEchoEvents = {
 
 export type EchoState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
+type RunningTimer = {
+  id: string;
+  name: string;
+  totalSeconds: number;
+  remainingSeconds: number;
+  active: boolean;
+  /** Epoch ms it ends at while active; null while paused. */
+  endsAt: number | null;
+};
+
+type RingingTimer = { id: string; name: string; totalSeconds: number };
+
 const MIC_RATE = 16_000;
 const MIC_CHUNK_BYTES = 4096; // hassmic's audio(): 4096-byte pieces
 const LEAD_IN_MS = 800; // hassmic's LEAD_IN_MS
@@ -221,6 +236,12 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
   readonly entities: FakeEntities;
   /** Every VoiceAssistantSetConfiguration id list the app sent, in order. */
   readonly wakeWordSetRequests: string[][] = [];
+  /** R8: every timer event the app sent, in order. */
+  readonly timerEvents: VoiceAssistantTimerEvent[] = [];
+  /** hassmic's running-timer table (core_timer_running): at most 8. */
+  private readonly runningTimers = new Map<string, RunningTimer>();
+  /** hassmic's ringing list (core_timer_finished): at most 4, oldest out. */
+  private ringingTimers: RingingTimer[] = [];
   private wakeWords: WakeWordInfo[];
   private activeWakeWords: string[];
   private maxActiveWakeWords: number;
@@ -425,6 +446,8 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
 
   resetEntityStates(): void {
     this.entities.reset();
+    this.runningTimers.clear();
+    this.ringingTimers = [];
     // Keep a scenario's firmware configuration after the reset.
     this.entities.setUpdateState({
       inProgress: false,
@@ -533,6 +556,90 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
     return true;
   }
 
+  // -------------------------------------------------------------------------
+  // R8: Assist timers. hassmic keeps the running table and the ring; the app
+  // owns the timers and sends the events. The entity states below are the ones
+  // hassmic republishes on every change (proto_esphome.c timers_changed).
+  // -------------------------------------------------------------------------
+
+  private onTimerEvent(event: VoiceAssistantTimerEvent): void {
+    this.timerEvents.push(event);
+    switch (event.type) {
+      case VA_TIMER_EVENT.STARTED:
+      case VA_TIMER_EVENT.UPDATED: {
+        if (!this.runningTimers.has(event.id) && this.runningTimers.size >= 8) {
+          // core_timer_running: the oldest paused one goes first, else the oldest.
+          const paused = [...this.runningTimers.entries()].find(([, timer]) => !timer.active);
+          const victim = paused?.[0] ?? this.runningTimers.keys().next().value;
+          if (victim !== undefined) this.runningTimers.delete(victim);
+        }
+        this.runningTimers.set(event.id, {
+          id: event.id,
+          name: event.name,
+          totalSeconds: event.totalSeconds,
+          remainingSeconds: event.remainingSeconds,
+          active: event.active,
+          endsAt: event.active ? Date.now() + event.remainingSeconds * 1000 : null,
+        });
+        break;
+      }
+      case VA_TIMER_EVENT.CANCELLED:
+        this.runningTimers.delete(event.id);
+        this.ringingTimers = this.ringingTimers.filter((timer) => timer.id !== event.id);
+        break;
+      case VA_TIMER_EVENT.FINISHED:
+        this.runningTimers.delete(event.id);
+        this.addRinging(event);
+        break;
+    }
+    this.publishTimerEntities();
+  }
+
+  /** core_timer_finished: up to 4 rings by id, the oldest out. */
+  private addRinging(event: VoiceAssistantTimerEvent): void {
+    const ringing: RingingTimer = {
+      id: event.id,
+      name: event.name,
+      totalSeconds: event.totalSeconds,
+    };
+    const index = this.ringingTimers.findIndex((timer) => timer.id === event.id);
+    if (index >= 0) {
+      this.ringingTimers[index] = ringing;
+      return;
+    }
+    if (this.ringingTimers.length >= 4) this.ringingTimers.shift();
+    this.ringingTimers.push(ringing);
+  }
+
+  /** core_alarm_stop: the button, the media player's stop or a stop word. */
+  private clearTimerRing(): void {
+    if (this.ringingTimers.length === 0) return;
+    this.ringingTimers = [];
+    this.log('alarm: off');
+    this.publishTimerEntities();
+  }
+
+  private publishTimerEntities(): void {
+    this.timerEntity('timer_ringing', this.ringingTimers.length > 0);
+    this.timerEntity(
+      'ringing_timers',
+      this.ringingTimers.map((timer) => timer.name || timerLengthLabel(timer.totalSeconds)).join(', '),
+    );
+    let next: RunningTimer | null = null;
+    for (const timer of this.runningTimers.values()) {
+      if (!timer.active || timer.endsAt === null) continue;
+      if (!next || (next.endsAt !== null && timer.endsAt < next.endsAt)) next = timer;
+    }
+    this.timerEntity('next_timer', next === null ? '' : new Date(next.endsAt as number).toISOString());
+    this.timerEntity('next_timer_name', next?.name ?? '');
+    this.timerEntity('next_timer_length', next === null ? null : next.totalSeconds);
+  }
+
+  private timerEntity(objectId: string, value: boolean | number | string | null): void {
+    const entity = this.entities.setNullableState(objectId, value);
+    if (entity) this.broadcastEntity(entity);
+  }
+
   start(): Promise<number> {
     return new Promise((resolve) => {
       const server = net.createServer((socket) => this.onConnection(socket));
@@ -563,6 +670,11 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
     return this.va !== null && !this.va.socket.destroyed;
   }
 
+  /** R8: a finished timer is ringing until something stops it. */
+  get timerRinging(): boolean {
+    return this.ringingTimers.length > 0;
+  }
+
   /** Connections open right now (the tests assert the app never holds two). */
   get openConnections(): number {
     return this.connections.size;
@@ -585,6 +697,7 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
     this.timedOut = false;
     this.aborted = false;
     this.wakeWordSetRequests.length = 0;
+    this.timerEvents.length = 0;
   }
 
   /** Waits for the first VA event of `type` at or after index `from`. */
@@ -987,6 +1100,9 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
       case MSG.VOICE_ASSISTANT_ANNOUNCE_REQUEST:
         void this.onAnnounce(conn, decodeAnnounceRequest(payload));
         return;
+      case MSG.VOICE_ASSISTANT_TIMER_EVENT_RESPONSE:
+        this.onTimerEvent(decodeVoiceAssistantTimerEvent(payload));
+        return;
       case MSG.VOICE_ASSISTANT_CONFIGURATION_REQUEST: {
         const config: VoiceAssistantConfiguration = {
           available: this.wakeWords,
@@ -1039,9 +1155,13 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
             this.resetEntityStates();
             this.resetWakeWords();
             this.reboot();
+          } else if (command.key === HASSMIC_KEY.TIMER_STOP) {
+            this.clearTimerRing();
           }
           return;
         }
+        // hassmic's on_mp_command: the media player's stop also ends a ring.
+        if (command.type === 'media_player' && command.command === 'stop') this.clearTimerRing();
         for (const entity of this.entities.applyCommand(command)) this.broadcastEntity(entity);
         return;
       }
@@ -1110,7 +1230,8 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
           const text = data.text ?? data.message ?? '';
           this.log(`transcript: ${text}`);
           if (this.isStopWord(text)) {
-            // core_transcript: a stop word cancels the run, nothing plays.
+            // core_transcript: a stop word stops a ring and cancels the run.
+            this.clearTimerRing();
             this.log('stop: pipeline dropped');
             this.cancel();
             break;
@@ -1291,6 +1412,16 @@ function normalize(text: string): string {
     out += char.toLowerCase();
   }
   return out;
+}
+
+/** hassmic's name for an unnamed ringing timer (core_timer_finished). */
+function timerLengthLabel(total: number): string {
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (total % 60 || total === 0) return `${total} s`;
+  if (hours > 0 && minutes > 0) return `${hours} h ${minutes} min`;
+  if (hours > 0) return `${hours} h`;
+  return `${minutes} min`;
 }
 
 /** "aabbccddeeff": the MAC without colons, lower-cased (the Noise server hello). */

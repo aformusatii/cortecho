@@ -229,6 +229,31 @@ describe('voice turns', () => {
     expect(stale.status).toBe(404);
   });
 
+  it('offers the timer tool to a voice turn and starts a timer over the same link', async () => {
+    await setup();
+    await connected();
+    await waitUntil(() => ctx.client.info !== null);
+    ctx.services.agentResult = async (_text, _onText, context) => {
+      if (!context) throw new Error('the fake agent needs its context');
+      const record = await context.toolSet?.call(
+        'timer',
+        JSON.stringify({ action: 'start', duration_seconds: 60, name: 'pasta' }),
+        { deviceId: context.deviceId, deadlineAtMs: context.deadlineAtMs },
+      );
+      if (!record) throw new Error('the timer tool was not offered');
+      return { text: 'Timer set.', toolCalls: [record] };
+    };
+    await echo.runPipeline(syntheticSpeech());
+    await waitUntil(() => ctx.pipeline.lastTurn !== null);
+
+    expect(ctx.pipeline.lastTurn).toMatchObject({ outcome: 'answered', reply: 'Timer set.' });
+    expect(ctx.pipeline.lastTurn?.toolCalls[0]).toMatchObject({ name: 'timer', ok: true });
+    await waitUntil(() => echo.timerEvents.length === 1);
+    expect(echo.timerEvents[0]).toMatchObject({ type: 0, name: 'pasta', totalSeconds: 60, active: true });
+    expect(echo.entities.findByObjectId('next_timer_name')).toMatchObject({ state: 'pasta' });
+    expect(echo.entities.findByObjectId('next_timer_length')).toMatchObject({ state: 60 });
+  });
+
   it('builds reply URLs from the network.replyBaseUrl setting, falling back to the link address', async () => {
     await setup();
     await connected();

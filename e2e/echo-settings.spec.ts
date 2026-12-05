@@ -32,7 +32,7 @@ test.describe('Echo settings', () => {
 
     // All six hassmic areas plus the catch-all, in that order.
     for (const group of ['Sound and media', 'Lights', 'Timers', 'Bluetooth', 'Drop In', 'System', 'Other']) {
-      await expect(page.getByRole('region', { name: group })).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByRole('region', { name: group, exact: true })).toBeVisible({ timeout: 15_000 });
     }
     const sound = page.getByRole('region', { name: 'Sound and media' });
     await expect(sound.getByRole('switch', { name: 'Mute', exact: true })).not.toBeChecked();

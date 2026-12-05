@@ -9,6 +9,8 @@ import {
   entityExposureSchema,
   type InstructionsDocument,
   isSecretSetting,
+  timerCommandSchema,
+  timerStartSchema,
   wakeWordSetSchema,
 } from '@cortecho/shared';
 import { Hono } from 'hono';
@@ -260,6 +262,37 @@ export function createDevicesRoutes(runtime: VoiceRuntime) {
         deviceOr404(id);
         const { active } = c.req.valid('json');
         return c.json(await manager.setWakeWord(id, active));
+      })
+
+      // R8: Assist timers. They live in this process's memory (a restart loses
+      // them), and every event goes to the Echo that owns them.
+      .get('/devices/:id/timers', (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        return c.json(manager.timerDocument(id));
+      })
+
+      .post('/devices/:id/timers', validate('json', timerStartSchema), (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        return c.json({ timer: manager.startTimer(id, c.req.valid('json')) });
+      })
+
+      // Before the :timerId route below: "stop-ringing" is not a timer id.
+      .post('/devices/:id/timers/stop-ringing', async (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        return c.json(await manager.stopTimerRinging(id));
+      })
+
+      .post('/devices/:id/timers/:timerId/command', validate('json', timerCommandSchema), (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const timerId = c.req.param('timerId');
+        if (timerId.length === 0 || timerId.length > 128) {
+          throw new AppError(404, 'NOT_FOUND', 'That timer is no longer running.');
+        }
+        return c.json({ timer: manager.timerCommand(id, timerId, c.req.valid('json')) });
       })
 
       .get('/devices/:id/settings', (c) => {

@@ -4,6 +4,7 @@ import { echoTestTool } from './plugins/echo-test.ts';
 import { homeAssistantServiceTool, homeAssistantStateTool } from './plugins/home-assistant.ts';
 import { httpRequestTool } from './plugins/http-request.ts';
 import { runScriptTool } from './plugins/run-script.ts';
+import { type TimerToolOptions, timerSource } from './plugins/timer.ts';
 import { ToolRegistry } from './registry.ts';
 
 /**
@@ -31,4 +32,12 @@ export function buildToolRegistry(config: Config): ToolRegistry {
  */
 export function registerEchoControl(tools: ToolRegistry, options: EchoControlOptions): void {
   tools.addSource(echoControlSource(options));
+}
+
+/**
+ * R8: timers are per-Echo in-memory state on the DeviceManager, so this source
+ * is also added once the manager exists. Its snapshot reads memory only.
+ */
+export function registerTimers(tools: ToolRegistry, options: TimerToolOptions): void {
+  tools.addSource(timerSource(options));
 }

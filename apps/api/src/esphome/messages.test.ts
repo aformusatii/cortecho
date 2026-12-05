@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   decodeVoiceAssistantConfiguration,
   decodeVoiceAssistantSetConfiguration,
+  decodeVoiceAssistantTimerEvent,
   encodeAnnounceFinished,
   encodeAnnounceRequest,
   encodeDeviceInfo,
@@ -16,10 +17,12 @@ import {
   encodeVoiceAssistantRequest,
   encodeVoiceAssistantResponse,
   encodeVoiceAssistantSetConfiguration,
+  encodeVoiceAssistantTimerEvent,
   MSG,
   VA_EVENT,
   VA_FEATURE,
   VA_REQUEST_FLAG,
+  VA_TIMER_EVENT,
 } from './messages.ts';
 import { ProtoMessage } from './protobuf.ts';
 
@@ -82,6 +85,7 @@ describe('message ids (proto_esphome.c enum, line 97)', () => {
     ['VOICE_ASSISTANT_RESPONSE', 91],
     ['VOICE_ASSISTANT_EVENT_RESPONSE', 92],
     ['VOICE_ASSISTANT_AUDIO', 106],
+    ['VOICE_ASSISTANT_TIMER_EVENT_RESPONSE', 115],
     ['VOICE_ASSISTANT_ANNOUNCE_REQUEST', 119],
     ['VOICE_ASSISTANT_ANNOUNCE_FINISHED', 120],
     ['VOICE_ASSISTANT_CONFIGURATION_REQUEST', 121],
@@ -238,5 +242,57 @@ describe('field numbers (proto_esphome.c send_* / encode functions)', () => {
 
   it('VoiceAssistantAnnounceFinished (played, line 1362)', () => {
     expect(fieldsOf(encodeAnnounceFinished(true))).toEqual([1]);
+  });
+
+  it('VoiceAssistantTimerEventResponse (on_timer, line 1444): all four types', () => {
+    const cases = [
+      VA_TIMER_EVENT.STARTED,
+      VA_TIMER_EVENT.UPDATED,
+      VA_TIMER_EVENT.CANCELLED,
+      VA_TIMER_EVENT.FINISHED,
+    ] as const;
+    for (const type of cases) {
+      const encoded = encodeVoiceAssistantTimerEvent({
+        type,
+        id: '0123456789abcdef0123456789abcdef0123',
+        name: 'pasta',
+        totalSeconds: 300,
+        remainingSeconds: type < 2 ? 240 : 0,
+        active: type < 2,
+      });
+      // 1 type (0 is omitted, proto3), 2 id, 3 name, 4 total, 5 left (absent
+      // when 0), 6 active (absent when false)
+      expect(fieldsOf(encoded)).toEqual(
+        type === VA_TIMER_EVENT.STARTED ? [2, 3, 4, 5, 6] : type < 2 ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4],
+      );
+      expect(decodeVoiceAssistantTimerEvent(encoded)).toMatchObject({
+        type,
+        id: '0123456789abcdef0123456789abcdef0123',
+        name: 'pasta',
+        totalSeconds: 300,
+        remainingSeconds: type < 2 ? 240 : 0,
+        active: type < 2,
+      });
+    }
+  });
+
+  it('VoiceAssistantTimerEventResponse: an unnamed, paused timer', () => {
+    const encoded = encodeVoiceAssistantTimerEvent({
+      type: VA_TIMER_EVENT.UPDATED,
+      id: 't1',
+      name: '',
+      totalSeconds: 90,
+      remainingSeconds: 60,
+      active: false,
+    });
+    expect(fieldsOf(encoded)).toEqual([1, 2, 4, 5]);
+    expect(decodeVoiceAssistantTimerEvent(encoded)).toEqual({
+      type: VA_TIMER_EVENT.UPDATED,
+      id: 't1',
+      name: '',
+      totalSeconds: 90,
+      remainingSeconds: 60,
+      active: false,
+    });
   });
 });

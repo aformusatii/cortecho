@@ -491,3 +491,60 @@ export const wakeWordSetSchema = z.object({
   active: z.array(z.string().trim().min(1)).min(1).max(2),
 });
 export type WakeWordSet = z.infer<typeof wakeWordSetSchema>;
+
+// ---------------------------------------------------------------------------
+// Assist timers (R8): Cortecho runs them in memory per Echo, like Home
+// Assistant's intent timers. hassmic rings when one finishes.
+// ---------------------------------------------------------------------------
+
+/** One timer as Cortecho runs it. */
+export type EchoTimer = {
+  id: string;
+  /** '' for an unnamed timer ("a timer for 5 minutes"). */
+  name: string;
+  /** The length it was created with; never changes (voice disambiguation). */
+  createdSeconds: number;
+  /** Longest it has ever had left; raised by added time, never lowered. */
+  totalSeconds: number;
+  /** ceil(seconds left); 0 while ringing. */
+  remainingSeconds: number;
+  active: boolean;
+};
+
+export type EchoTimerRinging = { active: boolean; names: string[] };
+
+/** GET /api/devices/:id/timers. */
+export type EchoTimersDocument = {
+  /** The Echo advertises TIMERS (DeviceInfo voice assistant feature bit 8). */
+  supported: boolean;
+  connected: boolean;
+  timers: EchoTimer[];
+  /** The Echo's own timer_ringing / ringing_timers, not a second copy. */
+  ringing: EchoTimerRinging;
+};
+
+/**
+ * hassmic keeps 8 running timers and names up to 64 bytes; a day is the
+ * practical ceiling for a spoken timer.
+ */
+export const TIMER_LIMITS = {
+  maxTimers: 8,
+  minSeconds: 1,
+  maxSeconds: 24 * 3600,
+  maxName: 60,
+} as const;
+
+export const timerStartSchema = z.object({
+  seconds: z.number().int().min(TIMER_LIMITS.minSeconds).max(TIMER_LIMITS.maxSeconds),
+  name: z.string().trim().min(1).max(TIMER_LIMITS.maxName).optional(),
+});
+export type TimerStart = z.infer<typeof timerStartSchema>;
+
+export const TIMER_COMMANDS = ['pause', 'resume', 'add_time', 'remove_time', 'cancel'] as const;
+export type TimerCommandAction = (typeof TIMER_COMMANDS)[number];
+
+export const timerCommandSchema = z.object({
+  action: z.enum(TIMER_COMMANDS),
+  seconds: z.number().int().min(TIMER_LIMITS.minSeconds).max(TIMER_LIMITS.maxSeconds).optional(),
+});
+export type TimerCommand = z.infer<typeof timerCommandSchema>;

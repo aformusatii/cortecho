@@ -43,15 +43,18 @@ import {
   encodeVoiceAssistantEvent,
   encodeVoiceAssistantResponse,
   encodeVoiceAssistantSetConfiguration,
+  encodeVoiceAssistantTimerEvent,
   MSG,
   MSG_NAMES,
   VA_EVENT_NAMES,
   VA_FEATURE,
+  VA_TIMER_EVENT_NAMES,
   type VaEventData,
   type VaEventType,
   type VoiceAssistantAudio,
   type VoiceAssistantConfiguration,
   type VoiceAssistantRequest,
+  type VoiceAssistantTimerEvent,
 } from './messages.ts';
 import { NoiseError, NoiseInitiator } from './noise.ts';
 
@@ -147,6 +150,14 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
 
   get encryption(): EchoEncryption {
     return this.options.apiKey ? 'noise' : 'plaintext';
+  }
+
+  /**
+   * R8: hassmic advertises TIMERS in DeviceInfo. Home Assistant checks it
+   * before sending timer events, so nothing is sent to a build without it.
+   */
+  get supportsTimers(): boolean {
+    return ((this.info?.voiceAssistantFeatureFlags ?? 0) & VA_FEATURE.TIMERS) !== 0;
   }
 
   start(): void {
@@ -258,6 +269,16 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
     const { type, payload } = encodeEntityCommand(command);
     log.debug('→ entity command', { type: command.type, key: command.key });
     return this.send(type, payload);
+  }
+
+  /**
+   * R8: one timer change over this Echo's link. hassmic updates its running
+   * table, republishes the timer entities, and rings on finished. The manager
+   * decides when to send (only for an Echo that advertises TIMERS).
+   */
+  sendTimerEvent(event: VoiceAssistantTimerEvent): boolean {
+    log.debug(`→ timer ${VA_TIMER_EVENT_NAMES[event.type] ?? event.type}`, { total: event.totalSeconds });
+    return this.send(MSG.VOICE_ASSISTANT_TIMER_EVENT_RESPONSE, encodeVoiceAssistantTimerEvent(event));
   }
 
   // -------------------------------------------------------------------------

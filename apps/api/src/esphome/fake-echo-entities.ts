@@ -347,6 +347,29 @@ export class FakeEntities {
     }
     return entity;
   }
+
+  /**
+   * R8: the timer entities need "no state" (the "Next timer" sensors while no
+   * timer runs), which the e2e knob above cannot express. Types are checked.
+   */
+  setNullableState(objectId: string, state: boolean | number | string | null): EchoEntity | null {
+    const entity = this.findByObjectId(objectId);
+    if (!entity) return null;
+    switch (entity.type) {
+      case 'binary_sensor':
+        if (state === null || typeof state === 'boolean') entity.state = state;
+        break;
+      case 'sensor':
+        if (state === null || typeof state === 'number') entity.state = state;
+        break;
+      case 'text_sensor':
+        if (state === null || typeof state === 'string') entity.state = state;
+        break;
+      default:
+        return null;
+    }
+    return entity;
+  }
 }
 
 function defaultLight(): EchoLightState {

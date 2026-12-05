@@ -4,11 +4,15 @@ import type {
   EchoEntitiesDocument,
   EchoEntityCommand,
   EchoEntityCommandResult,
+  EchoTimer,
+  EchoTimersDocument,
   EntityExposureResult,
   EntityExposureUpdate,
   Health,
   SayResponse,
   SettingsDocument,
+  TimerCommand,
+  TimerStart,
   Turn,
   VoiceSampleRequest,
 } from '@cortecho/shared';
@@ -141,6 +145,32 @@ export class CortechoApi {
       `/api/devices/${deviceId}/exposures/${encodeURIComponent(objectId)}`,
       { ...this.json(body), method: 'PUT' },
     );
+  }
+
+  /** R8: the timers Cortecho runs for this Echo. */
+  timers(deviceId: number): Promise<EchoTimersDocument> {
+    return this.request<EchoTimersDocument>(`/api/devices/${deviceId}/timers`);
+  }
+
+  startTimer(deviceId: number, input: TimerStart): Promise<{ timer: EchoTimer }> {
+    return this.request<{ timer: EchoTimer }>(`/api/devices/${deviceId}/timers`, this.json(input));
+  }
+
+  timerCommand(
+    deviceId: number,
+    timerId: string,
+    command: TimerCommand,
+  ): Promise<{ timer: EchoTimer | null }> {
+    return this.request<{ timer: EchoTimer | null }>(
+      `/api/devices/${deviceId}/timers/${encodeURIComponent(timerId)}/command`,
+      this.json(command),
+    );
+  }
+
+  stopTimerRinging(deviceId: number): Promise<{ ringing: boolean }> {
+    return this.request<{ ringing: boolean }>(`/api/devices/${deviceId}/timers/stop-ringing`, {
+      method: 'POST',
+    });
   }
 
   say(text: string, { deviceId, all }: { deviceId?: number; all?: boolean } = {}): Promise<SayResponse> {

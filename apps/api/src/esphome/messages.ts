@@ -59,6 +59,8 @@ export const MSG = {
   VOICE_ASSISTANT_RESPONSE: 91,
   VOICE_ASSISTANT_EVENT_RESPONSE: 92,
   VOICE_ASSISTANT_AUDIO: 106,
+  /** R8: started/updated/cancelled/finished timer events from the client. */
+  VOICE_ASSISTANT_TIMER_EVENT_RESPONSE: 115,
   VOICE_ASSISTANT_ANNOUNCE_REQUEST: 119,
   VOICE_ASSISTANT_ANNOUNCE_FINISHED: 120,
   VOICE_ASSISTANT_CONFIGURATION_REQUEST: 121,
@@ -111,6 +113,22 @@ export const VA_FEATURE = {
 /** SubscribeVoiceAssistantRequest.flags: the mic audio comes over this connection. */
 export const VA_SUBSCRIBE_API_AUDIO = 1;
 
+/**
+ * VoiceAssistantTimerEvent (api.proto): 0-based, as hassmic's `on_timer`
+ * reads it (0 started, 1 updated, 2 cancelled, 3 finished).
+ */
+export const VA_TIMER_EVENT = {
+  STARTED: 0,
+  UPDATED: 1,
+  CANCELLED: 2,
+  FINISHED: 3,
+} as const;
+export type VaTimerEventType = (typeof VA_TIMER_EVENT)[keyof typeof VA_TIMER_EVENT];
+
+export const VA_TIMER_EVENT_NAMES: Record<number, string> = Object.fromEntries(
+  Object.entries(VA_TIMER_EVENT).map(([name, id]) => [id, name.toLowerCase()]),
+);
+
 /** VoiceAssistantRequest.flags */
 export const VA_REQUEST_FLAG = { USE_VAD: 1, USE_WAKE_WORD: 2 } as const;
 
@@ -144,6 +162,39 @@ export function encodeVoiceAssistantEvent(type: VaEventType, data: VaEventData =
     w.message(2, new ProtoWriter().string(1, name).string(2, value).finish());
   }
   return w.finish();
+}
+
+/** VoiceAssistantTimerEventResponse (115): what hassmic rings and republishes. */
+export type VoiceAssistantTimerEvent = {
+  type: VaTimerEventType;
+  id: string;
+  name: string;
+  totalSeconds: number;
+  remainingSeconds: number;
+  active: boolean;
+};
+
+export function encodeVoiceAssistantTimerEvent(event: VoiceAssistantTimerEvent): Buffer {
+  return new ProtoWriter()
+    .uint(1, event.type)
+    .string(2, event.id)
+    .string(3, event.name)
+    .uint(4, event.totalSeconds)
+    .uint(5, event.remainingSeconds)
+    .bool(6, event.active)
+    .finish();
+}
+
+export function decodeVoiceAssistantTimerEvent(data: Buffer): VoiceAssistantTimerEvent {
+  const m = new ProtoMessage(data);
+  return {
+    type: m.uint(1) as VaTimerEventType,
+    id: m.string(2),
+    name: m.string(3),
+    totalSeconds: m.uint(4),
+    remainingSeconds: m.uint(5),
+    active: m.bool(6),
+  };
 }
 
 export type AnnounceRequest = {

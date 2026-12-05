@@ -6,6 +6,7 @@ import { Skeleton } from '@/components/ui/skeleton.tsx';
 import { entitiesQueryOptions } from '../api/entities.queries.ts';
 import { groupEntities } from '../entity-groups.ts';
 import { EntityGroupSection } from './EntityGroupSection.tsx';
+import { TimersSection } from './TimersSection.tsx';
 import { WakeWordSection } from './WakeWordSection.tsx';
 
 /**
@@ -26,6 +27,8 @@ export function EchoSettingsTab({ device }: { device: DeviceStatus }) {
         the Echo confirms it. Use <span className="font-medium">Expose to voice</span> to let the assistant
         read or change an entity; only exposed entities are in its instructions.
       </p>
+
+      <TimersSection deviceId={device.id} />
 
       <WakeWordSection
         deviceId={device.id}

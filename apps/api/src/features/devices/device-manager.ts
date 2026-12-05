@@ -9,7 +9,11 @@ import type {
   EchoProbeFailure,
   EchoProbeResult,
   EchoProblem,
+  EchoTimer,
+  EchoTimersDocument,
   EntityExposureResult,
+  TimerCommand,
+  TimerStart,
   WakeWordDocument,
 } from '@cortecho/shared';
 import { canExposeEntity, canExposeObjectId, WAKE_WORD_SELECT_OBJECT_IDS } from '@cortecho/shared';
@@ -20,7 +24,12 @@ import { probeEcho, setKeyOnUnkeyedEcho } from '../../esphome/adopt.ts';
 import { EsphomeClient } from '../../esphome/client.ts';
 import type { EntityCommand } from '../../esphome/entity-messages.ts';
 import { normalizeMac } from '../../esphome/mac.ts';
-import type { DeviceInfo, VoiceAssistantConfiguration } from '../../esphome/messages.ts';
+import {
+  type DeviceInfo,
+  VA_TIMER_EVENT,
+  type VoiceAssistantConfiguration,
+  type VoiceAssistantTimerEvent,
+} from '../../esphome/messages.ts';
 import { parseApiKey } from '../../esphome/noise.ts';
 import { posixTimezone } from '../../esphome/timezone.ts';
 import { AppError } from '../../lib/errors.ts';
@@ -31,6 +40,7 @@ import type { VoiceServices } from '../../pipeline/services.ts';
 import { VoicePipeline } from '../../pipeline/voice-pipeline.ts';
 import type { ToolRegistry } from '../../tools/registry.ts';
 import type { SettingsStore } from '../settings/settings-store.ts';
+import type { TimerService, TimerServiceEvent } from '../timers/timer-service.ts';
 import type { TurnsRepository } from '../turns/turns.repository.ts';
 import { type Device, type DevicesRepository, DuplicateDeviceError } from './devices.repository.ts';
 import type { EntityExposureStore } from './entity-exposures.ts';
@@ -92,6 +102,8 @@ export type DeviceManagerOptions = {
   confirmTimeoutMs?: number;
   /** R7: the owner's per-entity Expose list, kept in memory and SQLite. */
   exposures: EntityExposureStore;
+  /** R8: the in-memory Assist timers, one set per Echo. */
+  timers: TimerService;
 };
 
 /** POST /api/devices/:id/accept-device without a reported name. */
@@ -169,6 +181,10 @@ export class DeviceManager {
       options.settings.registerDevice(device.id, device.name, device.overrides);
       this.runtimes.set(device.id, this.createRuntime(device));
     }
+    // One listener for the whole process: a timer change goes to the Echo
+    // that owns it, over that Echo's one link. The service itself knows no
+    // ESPHome details.
+    options.timers.on('event', (event) => this.onTimerServiceEvent(event));
   }
 
   /** Starts every enabled device. Call once, after the routes are built. */
@@ -347,6 +363,115 @@ export class DeviceManager {
       throw new AppError(409, 'ECHO_UNAVAILABLE', 'The Echo did not confirm the new wake word.');
     }
     return this.wakeWordDocument(deviceId);
+  }
+
+  // -------------------------------------------------------------------------
+  // R8: Assist timers. The timers themselves live in the TimerService; the
+  // manager owns the one link, the TIMERS feature check and the ring's stop.
+  // -------------------------------------------------------------------------
+
+  /** The Echo advertises the TIMERS voice-assistant feature. */
+  supportsTimers(deviceId: number): boolean {
+    return this.runtimes.get(deviceId)?.client.supportsTimers ?? false;
+  }
+
+  /**
+   * The timers Cortecho runs for this Echo, plus the ringing state the Echo
+   * itself reports. No timer state is stored twice: ringing only exists in the
+   * Echo's entities, as Home Assistant leaves the ring to the satellite.
+   */
+  timerDocument(deviceId: number): EchoTimersDocument {
+    const runtime = this.runtimes.get(deviceId);
+    const entities = runtime?.entities.list() ?? [];
+    const ringingEntity = entities.find((entity) => entity.objectId === 'timer_ringing');
+    const namesEntity = entities.find((entity) => entity.objectId === 'ringing_timers');
+    const names =
+      namesEntity?.type === 'text_sensor' && namesEntity.state
+        ? namesEntity.state.split(', ').filter((name) => name.length > 0)
+        : [];
+    const active =
+      ringingEntity?.type === 'binary_sensor' && ringingEntity.state !== null
+        ? ringingEntity.state
+        : names.length > 0;
+    return {
+      supported: runtime?.client.supportsTimers ?? false,
+      connected: runtime?.client.isConnected ?? false,
+      timers: this.options.timers.list(deviceId),
+      ringing: { active, names },
+    };
+  }
+
+  /** Start one timer on this Echo; the started event goes out before it returns. */
+  startTimer(deviceId: number, input: TimerStart): EchoTimer {
+    this.requireTimerEcho(deviceId);
+    return this.options.timers.start(deviceId, input);
+  }
+
+  /** Pause/resume/add/remove/cancel one timer; null after a cancel. */
+  timerCommand(deviceId: number, timerId: string, command: TimerCommand): EchoTimer | null {
+    this.requireTimerEcho(deviceId);
+    return this.options.timers.command(deviceId, timerId, command);
+  }
+
+  /**
+   * Ends a ring the way Home Assistant's "Stop ringing" button does. hassmic
+   * also stops a ring on the media player's stop; that is the fallback for a
+   * build without the button.
+   */
+  async stopTimerRinging(deviceId: number): Promise<{ ringing: boolean }> {
+    const runtime = this.runtimes.get(deviceId);
+    if (!runtime?.device.enabled || !runtime.client.isConnected) {
+      throw new AppError(409, 'ECHO_UNAVAILABLE', 'This Echo is not connected.');
+    }
+    const stop = runtime.entities.findByObjectId('stop_ringing');
+    if (stop?.type === 'button') {
+      await this.commandEntity(deviceId, stop.key, { type: 'button' });
+      return { ringing: false };
+    }
+    const media = runtime.entities.findByObjectId('media_player');
+    if (media?.type === 'media_player') {
+      await this.commandEntity(deviceId, media.key, { type: 'media_player', command: 'stop' });
+      return { ringing: false };
+    }
+    throw new AppError(409, 'ECHO_ACTION_REFUSED', 'This Echo has no way to stop a ring.');
+  }
+
+  private requireTimerEcho(deviceId: number): DeviceRuntime {
+    const runtime = this.runtimes.get(deviceId);
+    if (!runtime?.device.enabled || !runtime.client.isConnected) {
+      throw new AppError(409, 'ECHO_UNAVAILABLE', 'This Echo is not connected.');
+    }
+    if (!runtime.client.supportsTimers) {
+      throw new AppError(409, 'ECHO_ACTION_REFUSED', 'This Echo does not offer Assist timers.');
+    }
+    return runtime;
+  }
+
+  /** A TimerService change: forward it to the Echo that owns the timer. */
+  private onTimerServiceEvent({ deviceId, type, timer }: TimerServiceEvent): void {
+    const runtime = this.runtimes.get(deviceId);
+    if (!runtime?.device.enabled || !runtime.client.isConnected || !runtime.client.supportsTimers) {
+      return;
+    }
+    const wireType =
+      type === 'started'
+        ? VA_TIMER_EVENT.STARTED
+        : type === 'updated'
+          ? VA_TIMER_EVENT.UPDATED
+          : type === 'cancelled'
+            ? VA_TIMER_EVENT.CANCELLED
+            : VA_TIMER_EVENT.FINISHED;
+    const event: VoiceAssistantTimerEvent = {
+      type: wireType,
+      id: timer.id,
+      name: timer.name,
+      totalSeconds: timer.totalSeconds,
+      remainingSeconds: timer.remainingSeconds,
+      active: timer.active,
+    };
+    if (!runtime.client.sendTimerEvent(event)) {
+      log.debug(`device ${deviceId}: timer ${type} event dropped (the link closed)`);
+    }
   }
 
   /** The generic command path later milestones use (no HTTP write route yet). */
@@ -623,6 +748,7 @@ export class DeviceManager {
     this.problems.delete(deviceId);
     this.options.settings.removeDevice(deviceId);
     this.options.exposures.removeDevice(deviceId);
+    this.options.timers.removeDevice(deviceId);
     if (runtime) await this.stopRuntime(runtime);
     this.recomputeDuplicateNames();
   }

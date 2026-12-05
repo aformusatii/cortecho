@@ -132,6 +132,51 @@ Media mute/unmute uses the Echo's own `mute` switch when it is listed and
 exposed, exactly as the Echo page does; the media player's own mute command is
 the fallback for builds that do not list the switch.
 
+## Assist timers (R8)
+
+hassmic advertises `TIMERS` (bit 8) in `DeviceInfoResponse.voice_assistant_feature_flags`.
+Cortecho runs the timers itself, as Home Assistant's intent timers do, and
+events go to the Echo that started them over that Echo's one link:
+
+`VoiceAssistantTimerEventResponse` (115), client → device:
+
+| field | name | |
+|---|---|---|
+| 1 | `event_type` | 0 started, 1 updated, 2 cancelled, 3 finished (the enum is 0-based, as hassmic's `on_timer` reads it) |
+| 2 | `timer_id` | string |
+| 3 | `name` | string, `""` for "a timer for 5 minutes" |
+| 4 | `total_seconds` | the longest the timer ever had left; only grows with added time |
+| 5 | `seconds_left` | `ceil(remaining)`; 0 on cancel/finish |
+| 6 | `is_active` | false while paused, and on cancel/finish |
+
+Timers live **in memory in Cortecho**, per Echo: a process restart loses them,
+and there is no timer write on connect. Up to 8 timers per Echo (hassmic's
+running table), 24 h maximum, 60-character names. The service supports start,
+cancel, cancel all, pause, resume, add/remove time and status; `created`
+lengths never change, so "the 5 minute timer" keeps its name after time is
+added.
+
+hassmic keeps its own running table by id and republishes the timer entities:
+`next_timer` (ISO 8601 end of the running timer that ends first, paused ones
+left out), `next_timer_name`, `next_timer_length`, `timer_ringing` and
+`ringing_timers` (names, or the length of an unnamed timer). On `finished` it
+rings (up to 4 timers, for `timer_ring` seconds, default 60). A ring ends on
+the `stop_ringing` button, the media player's stop, a stop word ("stop",
+"stopp", …) or the ring time; `timer_stop_any` (off by default) lets any
+request stop it. A timer that is cancelled does not silence a different one
+that is already ringing.
+
+The voice tool `timer` is offered to the speaking Echo when it advertises
+`TIMERS`. It starts ("set a timer for 5 minutes on the pasta"), reports status,
+pauses/resumes, adds/removes time, cancels one or all, and sends `stop_ringing`
+for "stop the timer". It is not destructive and needs no Expose switch. A bare
+"stop" while a timer rings never reaches the model: hassmic's `core_transcript`
+stops the ring and cancels that run itself, exactly as with Home Assistant.
+Several timers with no name is an error the assistant turns into a question.
+A timer that finishes while the Echo is disconnected is dropped (the Echo
+cannot ring); the service keeps counting while only the link is down, and a
+timer is re-sent only by a later event, never on connect.
+
 ## Rules that keep the Echo from hanging
 
 The Echo gives up on its own after more than **30 s in one state**

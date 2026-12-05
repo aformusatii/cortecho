@@ -68,6 +68,11 @@ destructive tool: the per-entity **Expose to voice** switch on the Echo's
 settings tab is its gate, as Home Assistant's Assist Expose list is. An
 environment-only allow-list would leave voice control off for every owner.
 
+The `timer` tool is not destructive either and needs no allow-list: Assist
+timers are ephemeral, in-memory state like Home Assistant's, and "set a timer"
+works for every owner out of the box. They are lost when Cortecho restarts; up
+to 8 run per Echo, each at most 24 hours.
+
 ## 2. Imported once, then stored in SQLite
 
 On a **fresh database**, the first start imports the values below and

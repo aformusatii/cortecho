@@ -20,6 +20,7 @@ import {
 } from './features/settings/import.ts';
 import { SettingsStore } from './features/settings/settings-store.ts';
 import { createSetupRepository } from './features/setup/setup.repository.ts';
+import { TimerService } from './features/timers/timer-service.ts';
 import { createTurnsRepository } from './features/turns/turns.repository.ts';
 import type { VoiceRuntime } from './features/voice/voice-runtime.ts';
 import { createLogger } from './lib/logger.ts';
@@ -31,7 +32,7 @@ import { AgentSessions } from './pipeline/agent-sessions.ts';
 import { ReplyAudioStore } from './pipeline/reply-audio.ts';
 import { missingProviders } from './pipeline/services.ts';
 import { createVoiceServices } from './pipeline/voice-services.ts';
-import { buildToolRegistry, registerEchoControl } from './tools/index.ts';
+import { buildToolRegistry, registerEchoControl, registerTimers } from './tools/index.ts';
 
 const log = createLogger('server');
 const config = loadConfig();
@@ -88,6 +89,8 @@ const replies = new ReplyAudioStore(config.reply.ttlMs);
 // (`device:<id>` for an Echo, `web` for /api/ask without one).
 const sessions = new AgentSessions();
 const exposures = new EntityExposureStore(createEntityExposuresRepository(db));
+// R8: Assist timers live in this process only; a restart loses them.
+const timers = new TimerService();
 
 const devices = new DeviceManager({
   repository: devicesRepository,
@@ -99,9 +102,11 @@ const devices = new DeviceManager({
   config,
   tools,
   exposures,
+  timers,
 });
-// R7 needs the live devices, so it is added once the manager exists.
+// R7 and R8 need the live devices, so they are added once the manager exists.
 registerEchoControl(tools, { devices, exposures });
+registerTimers(tools, { devices });
 // Discovery is memory-only and must never block startup: mDNS failures are a
 // warning, the subnet scan runs in the background after the server is up.
 const discovery = new DiscoveryService({

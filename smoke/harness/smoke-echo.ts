@@ -4,7 +4,10 @@ import type {
   EchoEntity,
   EchoEntityCommand,
   EchoEntityCommandResult,
+  EchoTimer,
+  EchoTimersDocument,
   EntityExposureResult,
+  TimerStart,
   Turn,
   VoiceSampleRequest,
 } from '@cortecho/shared';
@@ -340,6 +343,30 @@ export class SmokeEcho {
   async setExposure(objectId: string, exposed: boolean): Promise<EntityExposureResult> {
     if (this.deviceId === null) throw new Error('the Test Echo is not set up');
     return this.api.putExposure(this.deviceId, objectId, exposed);
+  }
+
+  /** R8: the timers Cortecho runs for the Test Echo. */
+  async timers(): Promise<EchoTimersDocument> {
+    if (this.deviceId === null) throw new Error('the Test Echo is not set up');
+    return this.api.timers(this.deviceId);
+  }
+
+  /** R8: start a timer over HTTP (setup/cleanup, not a voice step). */
+  async startTimer(input: TimerStart): Promise<EchoTimer> {
+    if (this.deviceId === null) throw new Error('the Test Echo is not set up');
+    return (await this.api.startTimer(this.deviceId, input)).timer;
+  }
+
+  /** R8: cancel one timer over HTTP. */
+  async cancelTimer(timerId: string): Promise<void> {
+    if (this.deviceId === null) throw new Error('the Test Echo is not set up');
+    await this.api.timerCommand(this.deviceId, timerId, { action: 'cancel' });
+  }
+
+  /** R8: silence a ring over HTTP. */
+  async stopTimerRinging(): Promise<void> {
+    if (this.deviceId === null) throw new Error('the Test Echo is not set up');
+    await this.api.stopTimerRinging(this.deviceId);
   }
 
   /** POST /api/say, returning the WAV the Echo downloaded (null when none arrived). */

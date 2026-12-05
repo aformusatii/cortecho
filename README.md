@@ -95,6 +95,11 @@ is done once.
   Home Assistant's Assist choices: the light, switches and media player on;
   everything else off until the owner says otherwise. Unexposed entities are
   not in the assistant's instructions at all.
+- **Assist timers**: "set a timer for 5 minutes on the pasta", "how long is
+  left", pause/resume, add time, cancel one or all, and "stop the timer" while
+  it rings. Timers run in Cortecho's memory per Echo (a restart loses them; up
+  to 8, 24 hours each) and ring on the Echo that started them. The Echo page
+  shows the running timers with pause/resume/cancel and the ring with Stop.
 - **A web UI**: live connection state, turn history and timings, all settings
   (no restart), per-Echo tunings.
 - **A fake Echo** for development: the whole voice loop with no hardware.
@@ -329,9 +334,11 @@ Report another model with the **Device report** issue template. Cortecho needs
   reverse proxy with login in front.
 - **`gpt-4o-mini-tts` shuts down on 2027-01-06.** Set a supported speech model
   before then, or wait for the Realtime API mode.
-- **No timers, media player, light ring, Bluetooth or Drop In.** Cortecho
-  subscribes only to the voice assistant.
-- Roadmap: Realtime API mode, example tools (timer, weather, webhook), persona
+- **No Bluetooth proxy, Drop In, light-ring LED services or event automations
+  yet.** Those are the remaining Home Assistant parity milestones.
+- **Assist timers live in memory.** A Cortecho restart loses them and stops a
+  ring already playing. Up to 8 per Echo, 24 hours each.
+- Roadmap: Realtime API mode, example tools (weather, webhook), persona
   files, `stdio` MCP servers, MCP resources, a tested fully local recipe, and a
   device matrix.
 
