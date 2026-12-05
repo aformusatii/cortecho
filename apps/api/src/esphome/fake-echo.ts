@@ -262,6 +262,8 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
   private readonly ignoreCommands: Set<number>;
   /** While a simulated reboot/factory reset runs, new connections are refused. */
   private rebootingUntil = 0;
+  /** Delayed simulator work (firmware progress and its reboot); cleared on reset/stop. */
+  private readonly pendingTimers = new Set<NodeJS.Timeout>();
   private readonly options: Required<
     Omit<
       FakeEchoOptions,
@@ -458,6 +460,10 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
   }
 
   resetEntityStates(): void {
+    // A reset is a clean slate: an install's progress and the reboot it
+    // scheduled must not fire into the next scenario and drop its link.
+    this.clearPendingTimers();
+    this.rebootingUntil = 0;
     this.entities.reset();
     this.runningTimers.clear();
     this.ringingTimers = [];
@@ -551,10 +557,24 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
       };
       this.broadcastEntity(current);
       // Root restarts hassmic after the install, as it does for a push.
-      setTimeout(() => this.reboot(), stepMs);
+      this.later(() => this.reboot(), stepMs);
     };
-    setTimeout(tick, stepMs);
+    this.later(tick, stepMs);
     return [entity];
+  }
+
+  /** setTimeout work that a reset or stop cancels (firmware progress, its reboot). */
+  private later(fn: () => void, ms: number): void {
+    const timer = setTimeout(() => {
+      this.pendingTimers.delete(timer);
+      fn();
+    }, ms);
+    this.pendingTimers.add(timer);
+  }
+
+  private clearPendingTimers(): void {
+    for (const timer of this.pendingTimers) clearTimeout(timer);
+    this.pendingTimers.clear();
   }
 
   private broadcastEntity(entity: EchoEntity): void {
@@ -737,6 +757,7 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
   }
 
   async stop(): Promise<void> {
+    this.clearPendingTimers();
     if (this.timeoutTimer) {
       clearInterval(this.timeoutTimer);
       this.timeoutTimer = null;
