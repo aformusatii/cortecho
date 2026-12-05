@@ -121,6 +121,11 @@ describe('buildPromptLayers', () => {
     expect(withConfirm).toContain(CONFIRM_TOOLS_POLICY);
     expect(withConfirm).not.toContain('Before any other action');
 
+    // The Echo's own controls use the same barrier without any connector.
+    expect(buildInstructions({ settings: settings(), hasConfirmTools: true })).toContain(
+      CONFIRM_TOOLS_POLICY,
+    );
+
     expect(buildInstructions({ settings: settings() })).not.toContain(CONNECTOR_DATA_RULE);
   });
 

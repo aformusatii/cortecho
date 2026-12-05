@@ -109,6 +109,7 @@ export function EchoSettingsTab({ device }: { device: DeviceStatus }) {
             key={group.group}
             group={group.group}
             entities={group.entities}
+            allEntities={entities.data?.entities ?? []}
             device={device}
             exposures={exposures}
           />

@@ -24,6 +24,24 @@ describe('EntityExposureStore', () => {
     expect(
       store.isExposed(device.id, { objectId: 'media_player', type: 'media_player', secret: false }),
     ).toBe(true);
+    // A config or diagnostic entity is off by default, even a switch (Home
+    // Assistant's Expose list skips those), unless the owner says otherwise.
+    expect(
+      store.isExposed(device.id, {
+        objectId: 'wake_sound',
+        type: 'switch',
+        secret: false,
+        entityCategory: 'config',
+      }),
+    ).toBe(false);
+    expect(
+      store.isExposed(device.id, {
+        objectId: 'timer_ringing',
+        type: 'binary_sensor',
+        secret: false,
+        entityCategory: 'diagnostic',
+      }),
+    ).toBe(false);
     expect(store.isExposed(device.id, { objectId: 'equalizer_bass', type: 'number', secret: false })).toBe(
       false,
     );
@@ -37,6 +55,17 @@ describe('EntityExposureStore', () => {
     store.set(device.id, 'equalizer_bass', true);
     const reloaded = new EntityExposureStore(createEntityExposuresRepository(ctx.db));
     expect(reloaded.isExposedObject(device.id, 'equalizer_bass', false)).toBe(true);
+
+    // The owner may still expose a config entity explicitly.
+    store.set(device.id, 'wake_sound', true);
+    expect(
+      store.isExposed(device.id, {
+        objectId: 'wake_sound',
+        type: 'switch',
+        secret: false,
+        entityCategory: 'config',
+      }),
+    ).toBe(true);
 
     store.removeDevice(device.id);
     expect(

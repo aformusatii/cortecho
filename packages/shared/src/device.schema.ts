@@ -477,6 +477,30 @@ export function canExposeObjectId(
   return matches.length > 0 && matches.every(canExposeEntity);
 }
 
+/**
+ * hassmic's service entries carry no name (field 3 of a ListEntitiesServices
+ * response is the argument list), so their `name` is just the object id. The
+ * known services get a real label; anything else is humanised
+ * ("some_thing" -> "Some thing"). An entity that reports a name keeps it.
+ */
+const SERVICE_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  light_ring_leds: 'Light ring LEDs',
+  drop_in: 'Drop In',
+  arbitration_key: 'Arbitration key',
+};
+
+export function entityDisplayName(entity: Pick<EchoEntity, 'objectId' | 'name'>): string {
+  const name = entity.name.trim();
+  if (name !== '' && name !== entity.objectId) return name;
+  return SERVICE_DISPLAY_NAMES[entity.objectId] ?? humaniseObjectId(entity.objectId);
+}
+
+function humaniseObjectId(objectId: string): string {
+  const words = objectId.replace(/[_-]+/g, ' ').trim();
+  if (words === '') return objectId;
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 // ---------------------------------------------------------------------------
 // Wake word (R2): the Echo's VoiceAssistantConfigurationResponse, kept live.
 // ---------------------------------------------------------------------------

@@ -297,12 +297,12 @@ export class FakeEntities {
       case 'media_player': {
         if (entity.type !== 'media_player') return [];
         if (command.mediaUrl !== undefined) this.mediaUrls.push(command.mediaUrl);
+        // hassmic's on_mp_command: volume, stop and a media URL. Mute and
+        // unmute are ignored (they are the Echo's own "mute" switch).
         const current = entity.state ?? defaultMedia();
         entity.state = {
           ...current,
           ...(command.command === 'stop' ? { state: 1 } : {}),
-          ...(command.command === 'mute' ? { muted: true } : {}),
-          ...(command.command === 'unmute' ? { muted: false } : {}),
           ...(command.volume === undefined ? {} : { volume: command.volume }),
           // Playing a URL (announcements/play_media) reports "playing" until stopped.
           ...(command.mediaUrl === undefined ? {} : { state: 2 }),

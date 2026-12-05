@@ -117,6 +117,13 @@ type ClientEvents = {
 
 type Phase = 'handshake' | 'hello' | 'ready';
 
+/** One requestWakeWordConfiguration waiting for its answer. */
+type WakeWordWaiter = {
+  resolve: (config: VoiceAssistantConfiguration) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout | null;
+};
+
 /**
  * The app's single ESPHome API connection to hassmic. We take Home
  * Assistant's place: the Echo is the TCP server, we connect, say hello and
@@ -140,6 +147,8 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
   private lastSeenMs = 0;
   /** One SubscribeStatesRequest per link, sent only after ListEntitiesDoneResponse. */
   private statesSubscribed = false;
+  /** Wake-word requests in flight, oldest first (answers arrive in order). */
+  private readonly wakeWordWaiters: WakeWordWaiter[] = [];
   /** Unknown entity message ids are logged once, not on every reconnect. */
   private readonly unknownEntityTypes = new Set<number>();
 
@@ -181,6 +190,7 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.stopPing();
+    this.failWakeWordWaiters();
     const socket = this.socket;
     if (!socket || socket.destroyed) {
       this.state = 'disconnected';
@@ -252,25 +262,44 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
   /**
    * Asks for the wake word configuration and resolves with the answer. Used
    * after a set, so the UI shows what the Echo reports, not what was sent.
+   * Answers arrive in request order, so waiters are settled first-in first-out:
+   * two requests in flight must not both read the first reply.
    */
   requestWakeWordConfiguration(timeoutMs = 3000): Promise<VoiceAssistantConfiguration> {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.off('wake-word-config', onConfig);
+      const waiter = { resolve, reject, timer: null as NodeJS.Timeout | null };
+      waiter.timer = setTimeout(() => {
+        this.removeWakeWordWaiter(waiter);
         reject(new Error('the Echo did not report its wake word configuration'));
       }, timeoutMs);
-      timer.unref();
-      const onConfig = (config: VoiceAssistantConfiguration) => {
-        clearTimeout(timer);
-        resolve(config);
-      };
-      this.once('wake-word-config', onConfig);
+      waiter.timer.unref();
+      this.wakeWordWaiters.push(waiter);
       if (!this.send(MSG.VOICE_ASSISTANT_CONFIGURATION_REQUEST, encodeEmpty())) {
-        clearTimeout(timer);
-        this.off('wake-word-config', onConfig);
+        this.removeWakeWordWaiter(waiter);
         reject(new Error('the Echo is not connected'));
       }
     });
+  }
+
+  /** Settles the oldest wake-word request; extra unsolicited answers are ignored. */
+  private settleWakeWord(config: VoiceAssistantConfiguration | null): void {
+    const waiter = this.wakeWordWaiters.shift();
+    if (!waiter) return;
+    if (waiter.timer) clearTimeout(waiter.timer);
+    if (config) waiter.resolve(config);
+    else waiter.reject(new Error('the Echo is not connected'));
+  }
+
+  private removeWakeWordWaiter(waiter: WakeWordWaiter): void {
+    const index = this.wakeWordWaiters.indexOf(waiter);
+    if (index >= 0) this.wakeWordWaiters.splice(index, 1);
+    if (waiter.timer) clearTimeout(waiter.timer);
+    waiter.timer = null;
+  }
+
+  /** A dropped link cannot answer: reject every request instead of letting each time out. */
+  private failWakeWordWaiters(): void {
+    while (this.wakeWordWaiters.length > 0) this.settleWakeWord(null);
   }
 
   /**
@@ -395,6 +424,7 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
     socket.on('close', () => {
       const wasConnected = this.state === 'connected';
       this.stopPing();
+      this.failWakeWordWaiters();
       if (this.socket === socket) {
         this.socket = null;
         this.codec = null;
@@ -486,9 +516,12 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
       case MSG.VOICE_ASSISTANT_ANNOUNCE_FINISHED:
         this.emit('announce-finished', decodeAnnounceFinished(payload));
         return;
-      case MSG.VOICE_ASSISTANT_CONFIGURATION_RESPONSE:
-        this.emit('wake-word-config', decodeVoiceAssistantConfiguration(payload));
+      case MSG.VOICE_ASSISTANT_CONFIGURATION_RESPONSE: {
+        const config = decodeVoiceAssistantConfiguration(payload);
+        this.settleWakeWord(config);
+        this.emit('wake-word-config', config);
         return;
+      }
       case MSG.HOMEASSISTANT_ACTION_REQUEST:
         this.emit('home-assistant-action', decodeHomeAssistantAction(payload));
         return;

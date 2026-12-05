@@ -68,9 +68,10 @@ before sending.
   `color_mode = 35` (RGB). hassmic applies only the fields that are present;
   brightness and colour also send `state: true` so the ring comes on.
 - `MediaPlayerCommandRequest` for volume, stop and a URL with the
-  `announcement` flag (speech rather than music). Mute/unmute uses the Echo's
-  `mute` switch when it is listed, as Home Assistant does, and falls back to
-  the media player command otherwise.
+  `announcement` flag (speech rather than music). Mute/unmute writes the Echo's
+  `mute` switch when it is listed, as Home Assistant does: hassmic's own media
+  command ignores mute and unmute, so the switch is the only path that works.
+  The media command is used only by a build that lists no mute switch.
 - `ButtonCommandRequest` for `identify`, `stop_ringing` and `end_drop_in`.
   `restart` and `factory_reset` use the same message behind a confirmation
   dialog. After a factory reset Cortecho clears its stored key and reconnects
@@ -115,22 +116,34 @@ the same `DeviceManager.commandEntity` validation and confirmation path. It is
 not destructive: the per-entity "Expose to voice" switch is the gate, as Home
 Assistant's Assist Expose list is.
 
+Pressing `restart` or `factory_reset` and installing firmware
+(`install_update`) additionally use the registry's confirm-by-voice barrier
+(`mcp/confirmations.ts`): the first call only stores a pending action on the
+speaker's session and returns `pending`, the model says exactly what will
+happen ("This restarts the kitchen Echo. Should I?"), the microphone stays open
+as for any pending action, and only a later turn with the same arguments runs
+it. Every other action runs immediately.
+
 An entity that is not exposed is absent from the tool description entirely.
-The defaults follow D3: the light, switches and the media player are exposed;
-numbers, selects, buttons and the firmware update are not. Sensors, binary
-sensors and text sensors can be exposed for read-only questions and start off;
-services and events wait for M7. Secrets are never exposable. The list is one
-SQLite row per device + `object_id` (synthetic wake-word ids included), and
-never touches the Echo.
+The defaults follow D3: the light, switches and the media player are exposed,
+except entities the Echo marks config or diagnostic (Home Assistant's Expose
+list skips those, e.g. `wake_sound` and `adaptive_brightness`); numbers,
+selects, buttons and the firmware update are not. Sensors, binary sensors and
+text sensors can be exposed for read-only questions and start off; services and
+events wait for M7. Secrets are never exposable. The list is one SQLite row per
+device + `object_id` (synthetic wake-word ids included), and never touches the
+Echo.
 
 A request without an Echo name targets the Echo that heard it; a name targets
 that Echo, and several matches make the tool ask which one. A web `/api/ask`
 turn has no speaking Echo and must name one. The tool returns the state the
 Echo confirmed, so the spoken answer matches the report.
 
-Media mute/unmute uses the Echo's own `mute` switch when it is listed and
-exposed, exactly as the Echo page does; the media player's own mute command is
-the fallback for builds that do not list the switch.
+Media mute/unmute always writes the Echo's own `mute` switch when it is listed
+(hassmic acts on the switch; its media command ignores mute and unmute), even
+if the switch itself is not exposed: muting is part of the exposed media
+player. The media player's mute command is only the fallback for a build that
+lists no mute switch.
 
 ## Assist timers (R8)
 
@@ -159,7 +172,11 @@ added.
 hassmic keeps its own running table by id and republishes the timer entities:
 `next_timer` (ISO 8601 end of the running timer that ends first, paused ones
 left out), `next_timer_name`, `next_timer_length`, `timer_ringing` and
-`ringing_timers` (names, or the length of an unnamed timer). On `finished` it
+`ringing_timers` (names, or the length of an unnamed timer). `ringing_timers`
+is one string joined with `", "` (`core_timers_ringing`), so the API splits it
+on that separator to list the names; a timer name that itself contains `", "`
+is inherently ambiguous there and shows as two, which is why `timer_ringing`
+stays the authoritative ringing state. On `finished` it
 rings (up to 4 timers, for `timer_ring` seconds, default 60). A ring ends on
 the `stop_ringing` button, the media player's stop, a stop word ("stop",
 "stopp", …) or the ring time; `timer_stop_any` (off by default) lets any

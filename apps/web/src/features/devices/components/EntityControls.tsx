@@ -521,7 +521,10 @@ function DropInControl({ device, entities }: { device: DeviceStatus; entities: E
   const targets = (devices.data ?? []).filter(
     (candidate) => candidate.id !== device.id && candidate.enabled && candidate.nodeName !== null,
   );
-  const state = entities.find((candidate) => candidate.objectId === 'drop_in');
+  // `drop_in` is both a service and a text sensor: the state is the text sensor.
+  const state = entities.find(
+    (candidate) => candidate.objectId === 'drop_in' && candidate.type === 'text_sensor',
+  );
   const peer = entities.find((candidate) => candidate.objectId === 'drop_in_with');
   const stateLabel =
     state?.type === 'text_sensor' && state.state

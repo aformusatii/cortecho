@@ -181,6 +181,8 @@ export class DeviceManager {
    * clicks can never open two connections to one Echo (spec §7.4).
    */
   private readonly setups = new Set<string>();
+  /** R2: one wake-word write in flight per Echo (see setWakeWord). */
+  private readonly wakeWordSets = new Map<number, Promise<unknown>>();
   /** R10: tag scan times, shared because one Echo asks for another Echo's tag. */
   private readonly tags = new TagScanStore();
   private started = false;
@@ -352,8 +354,21 @@ export class DeviceManager {
   /**
    * An owner's wake word choice: send the ids in order, then ask the Echo what
    * it actually reports. Empty lists are refused (hassmic ignores them).
+   * Choices are serialized per Echo: two in flight would interleave 123/121
+   * and both report the same (older) answer.
    */
   async setWakeWord(deviceId: number, active: string[]): Promise<WakeWordDocument> {
+    const previous = this.wakeWordSets.get(deviceId) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(() => this.applyWakeWord(deviceId, active));
+    this.wakeWordSets.set(deviceId, run);
+    try {
+      return await run;
+    } finally {
+      if (this.wakeWordSets.get(deviceId) === run) this.wakeWordSets.delete(deviceId);
+    }
+  }
+
+  private async applyWakeWord(deviceId: number, active: string[]): Promise<WakeWordDocument> {
     const runtime = this.runtimes.get(deviceId);
     if (!runtime?.device.enabled || !runtime.client.isConnected) {
       throw new AppError(409, 'ECHO_UNAVAILABLE', 'This Echo is not connected.');
@@ -416,6 +431,10 @@ export class DeviceManager {
     const entities = runtime?.entities.list() ?? [];
     const ringingEntity = entities.find((entity) => entity.objectId === 'timer_ringing');
     const namesEntity = entities.find((entity) => entity.objectId === 'ringing_timers');
+    // hassmic joins the names with ", " (core_timers_ringing), so this is the
+    // only shape there is. A timer name that itself contains ", " is
+    // indistinguishable from two timers: the split matches the format, and the
+    // ring's authoritative state is the timer_ringing binary sensor.
     const names =
       namesEntity?.type === 'text_sensor' && namesEntity.state
         ? namesEntity.state.split(', ').filter((name) => name.length > 0)

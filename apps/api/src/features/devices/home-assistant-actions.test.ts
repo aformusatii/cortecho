@@ -15,8 +15,6 @@ afterEach(async () => {
   echoes = [];
 });
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 async function setup(specs: { name: string; nodeName: string; apiKey: Buffer | null }[]): Promise<void> {
   echoes = await Promise.all(
     specs.map(async (spec, index) => {
@@ -50,6 +48,18 @@ function deviceId(name: string): number {
   return found.id;
 }
 
+/**
+ * A barrier on the same link: actions arrive in order and the manager decides
+ * each one synchronously up to its first await, so the state answer proves
+ * every earlier action of this Echo was already decided (no sleeps).
+ */
+async function tagStateBarrier(echo: FakeEcho, tag: string): Promise<void> {
+  const before = echo.homeAssistantStates.length;
+  echo.scanTag(tag);
+  echo.requestHomeAssistantState(`tag.${tag}`);
+  await waitUntil(() => echo.homeAssistantStates.length > before);
+}
+
 describe('R10 Echo to Home Assistant actions', () => {
   it('subscribes to actions and state requests on every connect', async () => {
     await setup([{ name: 'Kitchen', nodeName: 'kitchen', apiKey: null }]);
@@ -59,20 +69,19 @@ describe('R10 Echo to Home Assistant actions', () => {
   });
 
   it('speaks an assist_satellite.announce message only when the owner allows it', async () => {
-    await setup([{ name: 'Kitchen', nodeName: 'kitchen', apiKey: null }]);
+    const key = Buffer.alloc(32, 12);
+    await setup([{ name: 'Kitchen', nodeName: 'kitchen', apiKey: key }]);
     const echo = echoes[0];
     if (!echo || !ctx) throw new Error('setup failed');
     const id = deviceId('Kitchen');
 
-    // Off by default: the event is not spoken.
-    expect(
-      echo.sendHomeAssistantAction({
-        service: 'assist_satellite.announce',
-        data: { message: 'Dinner is ready' },
-        dataTemplate: { entity_id: 'assist_satellite.kitchen', preannounce: '{{ false }}' },
-      }),
-    ).toBe(true);
-    await sleep(200);
+    // Off by default: the event is not spoken (decided before the barrier).
+    echo.sendHomeAssistantAction({
+      service: 'assist_satellite.announce',
+      data: { message: 'Dinner is ready' },
+      dataTemplate: { entity_id: 'assist_satellite.kitchen', preannounce: '{{ false }}' },
+    });
+    await tagStateBarrier(echo, 'hassmic_announce');
     expect(ctx.services.calls.tts).toHaveLength(0);
 
     ctx.devices.setAllowHomeAssistantActions(id, true);
@@ -82,7 +91,7 @@ describe('R10 Echo to Home Assistant actions', () => {
       dataTemplate: { entity_id: 'assist_satellite.kitchen', preannounce: '{{ false }}' },
     });
     await waitUntil(() => echo.announcements.length > 0);
-    expect(ctx.services.calls.tts).toContain('Dinner is ready');
+    expect(ctx.services.calls.tts).toEqual(['Dinner is ready']);
     // No chime: the announcement request carries no preannounce media.
     expect(echo.played.at(-1)?.kind).toBe('announcement');
     const announce = echo.received
@@ -93,7 +102,8 @@ describe('R10 Echo to Home Assistant actions', () => {
   });
 
   it('records a tag scan even when actions are off and answers the state request', async () => {
-    await setup([{ name: 'Kitchen', nodeName: 'kitchen', apiKey: null }]);
+    const key = Buffer.alloc(32, 11);
+    await setup([{ name: 'Kitchen', nodeName: 'kitchen', apiKey: key }]);
     const echo = echoes[0];
     if (!echo) throw new Error('setup failed');
     expect(ctx?.devices.list()[0]?.allowHomeAssistantActions).toBe(false);
@@ -101,13 +111,19 @@ describe('R10 Echo to Home Assistant actions', () => {
     expect(echo.scanTag('hassmic_abc')).toBe(true);
     echo.requestHomeAssistantState('tag.hassmic_abc');
     await waitUntil(() => echo.homeAssistantStates.length === 1);
-    expect(echo.homeAssistantStates[0]?.entityId).toBe('tag.hassmic_abc');
-    expect(Number.isNaN(Date.parse(echo.homeAssistantStates[0]?.state ?? ''))).toBe(false);
+    const first = echo.homeAssistantStates[0];
+    expect(first?.entityId).toBe('tag.hassmic_abc');
+    expect(Number.isNaN(Date.parse(first?.state ?? ''))).toBe(false);
 
-    // HA sends nothing for a missing entity.
+    // HA sends nothing for a missing entity. The second known request is the
+    // barrier: same link, handled after the unknown one.
     echo.requestHomeAssistantState('tag.hassmic_unknown');
-    await sleep(200);
-    expect(echo.homeAssistantStates).toHaveLength(1);
+    echo.requestHomeAssistantState('tag.hassmic_abc');
+    await waitUntil(() => echo.homeAssistantStates.length === 2);
+    expect(echo.homeAssistantStates.map((state) => state.entityId)).toEqual([
+      'tag.hassmic_abc',
+      'tag.hassmic_abc',
+    ]);
   });
 
   it('hands an arbitration key to a managed, keyed Echo only when allowed', async () => {
@@ -124,14 +140,15 @@ describe('R10 Echo to Home Assistant actions', () => {
       service: 'esphome.bedroom_arbitration_key',
       data: { network: '0123456789abcdef', key: 'c2VhbGVk' },
     };
-    // Off by default.
+    // Off by default: the key is not handed over (decided before the barrier).
     kitchen.sendHomeAssistantAction(action);
-    await sleep(200);
+    await tagStateBarrier(kitchen, 'hassmic_arb_off');
     expect(bedroom.entities.serviceCalls).toHaveLength(0);
 
     ctx.devices.setAllowHomeAssistantActions(kitchenId, true);
     kitchen.sendHomeAssistantAction(action);
     await waitUntil(() => bedroom.entities.serviceCalls.length === 1);
+    expect(bedroom.entities.serviceCalls).toHaveLength(1);
     expect(bedroom.entities.serviceCalls[0]).toMatchObject({
       key: HASSMIC_KEY.ARB_SERVICE,
       args: [
@@ -159,7 +176,7 @@ describe('R10 Echo to Home Assistant actions', () => {
       service: 'esphome.no_such_echo_arbitration_key',
       data: { network: '01', key: 'c2VhbGVk' },
     });
-    await sleep(300);
+    await tagStateBarrier(kitchen, 'hassmic_arb_plain');
     expect(bedroom.entities.serviceCalls).toHaveLength(0);
   });
 });

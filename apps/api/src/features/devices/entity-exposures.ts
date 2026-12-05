@@ -1,4 +1,4 @@
-import type { EchoEntityType } from '@cortecho/shared';
+import type { EchoEntityCategory, EchoEntityType } from '@cortecho/shared';
 import { eq } from 'drizzle-orm';
 import type { Db } from '../../db/client.ts';
 import { entityExposures } from '../../db/schema.ts';
@@ -8,9 +8,14 @@ export type Exposable = {
   objectId: string;
   type: EchoEntityType;
   secret: boolean;
+  entityCategory?: EchoEntityCategory;
 };
 
-/** D3: Home Assistant's defaults. Everything else is off until the owner says otherwise. */
+/**
+ * D3: Home Assistant's defaults — the light, switches and the media player,
+ * but never an entity the Echo marks config or diagnostic (Home Assistant's
+ * Expose list skips those: exposed_entities.py `entity_category is not None`).
+ */
 const EXPOSED_BY_DEFAULT: ReadonlySet<EchoEntityType> = new Set(['light', 'switch', 'media_player']);
 
 export function createEntityExposuresRepository(db: Db) {
@@ -62,7 +67,12 @@ export class EntityExposureStore {
   /** True only for an entity the owner may expose at all (secrets never). */
   isExposed(deviceId: number, entity: Exposable): boolean {
     if (entity.secret) return false;
-    return this.isExposedObject(deviceId, entity.objectId, EXPOSED_BY_DEFAULT.has(entity.type));
+    if (this.byDevice.get(deviceId)?.has(entity.objectId)) {
+      // The owner's explicit choice wins, including one for a config entity.
+      return this.isExposedObject(deviceId, entity.objectId, false);
+    }
+    if (entity.entityCategory === 'config' || entity.entityCategory === 'diagnostic') return false;
+    return EXPOSED_BY_DEFAULT.has(entity.type);
   }
 
   isExposedObject(deviceId: number, objectId: string, fallback: boolean): boolean {

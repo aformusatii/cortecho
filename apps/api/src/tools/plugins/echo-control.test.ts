@@ -75,8 +75,8 @@ describe('echo_control tool', () => {
     expect(text).toContain('light_ring');
     expect(text).toContain('media_player');
     expect(text).not.toContain('equalizer_bass');
-    expect(text).not.toContain('restart');
-    expect(text).not.toContain('firmware');
+    expect(text).not.toContain('restart (button');
+    expect(text).not.toContain('firmware (update');
     expect(text).not.toContain('sendspin_pairing_token');
     expect(text).not.toContain('wake_word_select');
 
@@ -152,9 +152,19 @@ describe('echo_control tool', () => {
     expect(check.ok).toBe(true);
     expect(json(check.output)).toMatchObject({ entity: 'firmware', sent: true, action: 'check' });
 
-    const install = await control(id, { entity: 'firmware', action: 'install_update' });
-    expect(install.ok).toBe(false);
-    expect(install.output).toMatch(/encrypted link/);
+    // The install needs a spoken yes first; the confirmed call then hits the
+    // manager's plaintext refusal.
+    const session = { history: [], lastTurnAt: 0, turnSeq: 0, pendingAction: null };
+    const install = (turnNumber: number) =>
+      snapshot(id).call('echo_control', JSON.stringify({ entity: 'firmware', action: 'install_update' }), {
+        deviceId: id,
+        session,
+        turnNumber,
+      });
+    expect((await install(1)).pending).toBe(true);
+    const refused = await install(2);
+    expect(refused.ok).toBe(false);
+    expect(refused.output).toMatch(/encrypted link/);
   });
 
   it('exposes read-only sensors for get questions', async () => {
@@ -324,6 +334,9 @@ describe('echo_control tool', () => {
     expect(description(kitchenDevice.id)).not.toContain('drop_in');
     ctx.exposures.set(kitchenDevice.id, 'drop_in', true);
     expect(description(kitchenDevice.id)).toContain('drop_in');
+    // The service has no name; its label is readable, the call id stays raw.
+    expect(description(kitchenDevice.id)).toContain('(service "Drop In")');
+    expect(description(kitchenDevice.id)).not.toContain('(service "drop_in")');
 
     const called = await control(kitchenDevice.id, {
       entity: 'drop_in',
@@ -345,5 +358,66 @@ describe('echo_control tool', () => {
     });
     expect(bad.ok).toBe(false);
     expect(bad.output).toMatch(/No Echo named/);
+  });
+
+  it('mutes through the Echo switch even when the switch itself is not exposed', async () => {
+    const { runtime, id, echo } = await oneEcho();
+    // The owner exposed the media player but not the mute switch.
+    runtime.exposures.set(id, 'mute', false);
+    const muted = await control(id, { entity: 'media_player', action: 'mute' });
+    expect(muted.ok).toBe(true);
+    expect(json(muted.output)).toMatchObject({ entity: 'mute', state: { state: true } });
+    expect(echo.entities.findByObjectId('mute')).toMatchObject({ state: true });
+    const unmuted = await control(id, { entity: 'media_player', action: 'unmute' });
+    expect(json(unmuted.output)).toMatchObject({ entity: 'mute', state: { state: false } });
+  });
+
+  it('asks for a spoken yes before restart, factory reset and a firmware install', async () => {
+    const { runtime, id, echo } = await oneEcho();
+    for (const objectId of ['restart', 'factory_reset', 'firmware']) {
+      runtime.exposures.set(id, objectId, true);
+    }
+    const session = { history: [], lastTurnAt: 0, turnSeq: 0, pendingAction: null };
+    const call = (args: Record<string, unknown>, turnNumber: number) =>
+      snapshot(id).call('echo_control', JSON.stringify(args), { deviceId: id, session, turnNumber });
+
+    const armed = await call({ entity: 'restart', action: 'press' }, 1);
+    expect(armed.pending).toBe(true);
+    expect(armed.output).toContain('This restarts Kitchen. Should I?');
+    expect(echo.entities.buttonPresses).toEqual([]);
+    // The same turn cannot be the yes.
+    expect((await call({ entity: 'restart', action: 'press' }, 1)).pending).toBe(true);
+    expect(echo.entities.buttonPresses).toEqual([]);
+
+    // The other two arm too, naming their effect, and never run in that turn.
+    const reset = await call({ entity: 'factory_reset', action: 'press' }, 2);
+    expect(reset.pending).toBe(true);
+    expect(reset.output).toContain('factory-resets');
+    const install = await call({ entity: 'firmware', action: 'install_update' }, 3);
+    expect(install.pending).toBe(true);
+    expect(install.output).toContain('installs firmware');
+    expect(echo.entities.buttonPresses).toEqual([]);
+
+    // A later turn with the same arguments runs it (and clears the pending action).
+    await call({ entity: 'restart', action: 'press' }, 4);
+    const confirmed = await call({ entity: 'restart', action: 'press' }, 5);
+    expect(confirmed.ok).toBe(true);
+    expect(confirmed.pending).toBeUndefined();
+    await waitUntil(() => echo.entities.buttonPresses.includes(HASSMIC_KEY.RESTART));
+    expect(echo.entities.buttonPresses).toEqual([HASSMIC_KEY.RESTART]);
+    expect(session.pendingAction).toBeNull();
+  });
+
+  it('does not ask for the harmless actions', async () => {
+    const { id } = await oneEcho();
+    const session = { history: [], lastTurnAt: 0, turnSeq: 0, pendingAction: null };
+    const result = await snapshot(id).call(
+      'echo_control',
+      JSON.stringify({ entity: 'do_not_disturb', action: 'turn_on' }),
+      { deviceId: id, session, turnNumber: 1 },
+    );
+    expect(result.pending).toBeUndefined();
+    expect(result.ok).toBe(true);
+    expect(session.pendingAction).toBeNull();
   });
 });

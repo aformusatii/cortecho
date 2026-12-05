@@ -41,6 +41,15 @@ test.describe('Expose to voice (R7)', () => {
     await expect(bass).toBeChecked();
     await expect.poll(async () => (await exposures(request, device.id)).equalizer_bass).toBe(true);
 
+    // Home Assistant's defaults skip config entities, even switches.
+    const wakeSound = page
+      .locator('[data-entity="wake_sound"]')
+      .getByRole('switch', { name: 'Expose Wake sound to voice' });
+    await expect(wakeSound).not.toBeChecked();
+    await wakeSound.click();
+    await expect(wakeSound).toBeChecked();
+    await expect.poll(async () => (await exposures(request, device.id)).wake_sound).toBe(true);
+
     // The wake-word selects use the same app-side list.
     const wake = page.getByRole('region', { name: 'Wake word' });
     const wakeSwitch = wake.getByRole('switch', { name: 'Expose Wake word to voice' });

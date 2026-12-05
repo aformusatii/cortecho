@@ -593,11 +593,11 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
     return sent;
   }
 
-  /** R10: `arb_request` — ask for one state once; only a subscriber gets an answer. */
+  /** R10: `arb_request` — ask for one state once; only a keyed subscriber gets an answer. */
   requestHomeAssistantState(entityId: string): boolean {
     let sent = false;
     for (const conn of this.connections) {
-      if (!conn.haStates || conn.socket.destroyed) continue;
+      if (!conn.haStates || !conn.keyed || conn.socket.destroyed) continue;
       this.sendTo(
         conn,
         MSG.SUBSCRIBE_HOMEASSISTANT_STATE_RESPONSE,
@@ -608,13 +608,24 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
     return sent;
   }
 
-  /** R10: report our arbitration tag as scanned (an event; no permission needed). */
+  /**
+   * R10: report our arbitration tag as scanned. An event, which Home Assistant
+   * fires for any adopted device, but hassmic sends it only over the keyed
+   * link (`arb_scan`: actions && keyed).
+   */
   scanTag(tagId: string): boolean {
-    return this.sendHomeAssistantAction({
+    const payload = encodeHomeAssistantAction({
       service: 'esphome.tag_scanned',
       data: { tag_id: tagId },
       isEvent: true,
     });
+    let sent = false;
+    for (const conn of this.connections) {
+      if (!conn.actions || !conn.keyed || conn.socket.destroyed) continue;
+      this.sendTo(conn, MSG.HOMEASSISTANT_ACTION_REQUEST, payload);
+      sent = true;
+    }
+    return sent;
   }
 
   // -------------------------------------------------------------------------
@@ -1159,7 +1170,9 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
         this.log('home assistant: states subscribed');
         return;
       case MSG.HOMEASSISTANT_STATE_RESPONSE:
-        this.homeAssistantStates.push(decodeHomeAssistantState(payload));
+        // hassmic takes an answer only from a client holding the device key
+        // (`handle` HA_STATE: `!clients[c].keyed` breaks).
+        if (conn.keyed) this.homeAssistantStates.push(decodeHomeAssistantState(payload));
         return;
       case MSG.SUBSCRIBE_VOICE_ASSISTANT_REQUEST: {
         const { subscribe } = decodeSubscribeVoiceAssistant(payload);
@@ -1230,8 +1243,24 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
         const command = decodeEntityCommand(type, payload);
         if (!command || this.ignoreCommands.has(command.key)) return;
         if (command.type === 'update') {
+          // hassmic installs only over the keyed link (UpdateCommand).
+          if (command.action === 'install' && !conn.keyed) {
+            this.log('update: install refused, the request did not come over the keyed connection');
+            return;
+          }
           for (const entity of this.handleUpdateCommand(command)) this.broadcastEntity(entity);
           return;
+        }
+        if (
+          command.type === 'service' &&
+          (command.key === HASSMIC_KEY.DROPIN_SERVICE || command.key === HASSMIC_KEY.ARB_SERVICE)
+        ) {
+          // Drop In and the arbitration key are sent only over the keyed link
+          // (EXECUTE_SERVICE in proto_esphome.c).
+          if (!conn.keyed) {
+            this.log(`service ${command.key} refused, the request did not come over the keyed connection`);
+            return;
+          }
         }
         if (command.type === 'button') {
           this.entities.buttonPresses.push(command.key);

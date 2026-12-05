@@ -74,6 +74,10 @@ instead:
 destructive tool: the per-entity **Expose to voice** switch on the Echo's
 settings tab is its gate, as Home Assistant's Assist Expose list is. An
 environment-only allow-list would leave voice control off for every owner.
+Pressing restart or factory reset and installing firmware always wait for a
+spoken yes through the same code barrier as a `confirm` connector tool (one
+turn prepares the action and asks, the next turn with the same arguments runs
+it), so exposing those buttons does not make them a one-utterance action.
 
 The `timer` tool is not destructive either and needs no allow-list: Assist
 timers are ephemeral, in-memory state like Home Assistant's, and "set a timer"

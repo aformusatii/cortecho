@@ -1,4 +1,4 @@
-import { canExposeObjectId, type DeviceStatus, type EchoEntity } from '@cortecho/shared';
+import { canExposeObjectId, type DeviceStatus, type EchoEntity, entityDisplayName } from '@cortecho/shared';
 import { useState } from 'react';
 import { Badge } from '@/components/ui/badge.tsx';
 import { Button } from '@/components/ui/button.tsx';
@@ -24,17 +24,21 @@ const WRITABLE = new Set<EchoEntity['type']>([
 function EntityRow({
   entity,
   device,
-  entities,
+  allEntities,
   exposures,
 }: {
   entity: EchoEntity;
   device: DeviceStatus;
-  entities: EchoEntity[];
+  /** The Echo's whole list: an object id is exposable only when every entity sharing it is. */
+  allEntities: EchoEntity[];
   exposures: Record<string, boolean>;
 }) {
   const reveal = useRevealEntitySecret(device.id);
   const [shown, setShown] = useState<string | null>(null);
   const hidden = entity.secret && (!('state' in entity) || entity.state === null) && shown === null;
+  // Services report no name, only their object id; show a readable label.
+  const label = entityDisplayName(entity);
+  const labelled = entity.name === label ? entity : { ...entity, name: label };
 
   return (
     <div
@@ -42,7 +46,7 @@ function EntityRow({
       className="flex flex-col gap-2 border-b border-dashed py-3 last:border-0 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-x-4"
     >
       <div className="min-w-0">
-        <dt className="truncate text-sm font-medium">{entity.name}</dt>
+        <dt className="truncate text-sm font-medium">{label}</dt>
         {entity.type === 'number' && (
           <p className="text-xs text-muted-foreground">
             {formatNumber(entity.min)}–{formatNumber(entity.max)}
@@ -54,12 +58,12 @@ function EntityRow({
         )}
         {entity.secret ? (
           <p className="mt-1 text-xs text-muted-foreground">Never exposed to voice</p>
-        ) : canExposeObjectId(entities, entity.objectId) ? (
+        ) : canExposeObjectId(allEntities, entity.objectId) ? (
           <div className="mt-1">
             <EntityExposeSwitch
               deviceId={device.id}
               objectId={entity.objectId}
-              name={entity.name}
+              name={label}
               exposed={exposures[entity.objectId] === true}
             />
           </div>
@@ -93,7 +97,7 @@ function EntityRow({
             </Button>
           </>
         ) : WRITABLE.has(entity.type) ? (
-          <EntityControl entity={entity} device={device} entities={entities} />
+          <EntityControl entity={labelled} device={device} entities={allEntities} />
         ) : (
           <>
             {entity.type === 'light' && entity.state && (
@@ -131,11 +135,13 @@ function EntityRow({
 export function EntityGroupSection({
   group,
   entities,
+  allEntities,
   device,
   exposures,
 }: {
   group: EntityGroup;
   entities: EchoEntity[];
+  allEntities: EchoEntity[];
   device: DeviceStatus;
   exposures: Record<string, boolean>;
 }) {
@@ -151,7 +157,7 @@ export function EntityGroupSection({
             key={entity.key}
             entity={entity}
             device={device}
-            entities={entities}
+            allEntities={allEntities}
             exposures={exposures}
           />
         ))}

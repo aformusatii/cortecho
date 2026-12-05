@@ -179,20 +179,32 @@ on the Echo.
   control it (Home Assistant's "Expose" switch). It is stored in SQLite (one
   row per device + `object_id`; a migration that only adds). The defaults (D3)
   follow Home Assistant's: the light, switches and the media player are
-  exposed; numbers, selects, buttons, the wake-word selects and the firmware
-  update are not, until the owner exposes them. Secrets are never exposed.
+  exposed, but never an entity the Echo marks **config** or **diagnostic**
+  (Home Assistant's Expose list skips those); numbers, selects, buttons, the
+  wake-word selects and the firmware update are not, until the owner exposes
+  them. Secrets are never exposed.
 - **Targeting:** a request without a named Echo means the Echo that heard it
   ("turn on do not disturb"). Naming one ("mute the kitchen Echo") targets that
   Echo by its device name. Several matches → the agent asks which one.
 - The tool reports what the Echo confirmed (R3's reported state), so the
   spoken answer matches reality. Unexposed entities aren't in the tool's
   description at all.
+- **A spoken yes for the irreversible actions.** Pressing `restart` or
+  `factory_reset` and installing firmware (`install_update`) go through the
+  same confirm-by-voice barrier as a connector tool (`mcp/confirmations.ts`,
+  the registry's pending action on the speaker's session): the call in one
+  turn only prepares the action and the model says exactly what will happen
+  ("This restarts the kitchen Echo. Should I?"), the microphone opens as for
+  any pending action, and only a later turn with the same arguments runs it.
+  An exposed button is therefore not a one-utterance factory reset. Every
+  other action runs at once, as before.
 - The Expose list is the owner's gate, as Home Assistant's Assist is: an
   entity is controllable exactly when its "Expose to voice" switch is on.
   The tool is therefore not destructive and needs no
   `TOOLS_ALLOW_DESTRUCTIVE` entry; an environment-only switch would leave
   voice control off for everyone. There is no separate per-tool policy
-  setting: the owner's choice per entity is the policy.
+  setting: the owner's choice per entity is the policy, plus the spoken yes
+  the three irreversible actions always ask for.
 
 ### R8. Assist timers
 
@@ -278,9 +290,10 @@ Bluetooth proxy messages. It's listed here so the gap is known.
    rule engine and no webhooks on them.
 2. **D2, Bluetooth proxy: out of scope** (R12).
 3. **D3, Expose defaults: as Home Assistant does** (R7). The light, switches
-   and the media player are exposed. Numbers (volumes, equalizer), selects
-   (the wake word too), buttons and the firmware update are not, until the
-   owner exposes them.
+   and the media player are exposed, except anything the Echo marks config or
+   diagnostic (Home Assistant's Expose list skips those). Numbers (volumes,
+   equalizer), selects (the wake word too), buttons and the firmware update
+   are not, until the owner exposes them.
 
 ## 7. Milestones
 

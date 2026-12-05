@@ -444,11 +444,13 @@ describe('adoption simulation', () => {
 });
 
 describe('R9/R10 simulator', () => {
-  it('delivers Home Assistant actions and state requests only to subscribers, and records the answer', async () => {
-    const echo = new FakeEcho();
+  it('delivers Home Assistant actions and state requests over the keyed link, and records the answer', async () => {
+    const key = Buffer.alloc(32, 21);
+    const echo = new FakeEcho({ apiKey: key });
     const port = await echo.start();
-    const client = await rawPlaintextClient(port);
+    const client = await rawNoiseClient(port, key);
     try {
+      await waitUntil(() => client.messages.some((message) => message.type === MSG.HELLO_RESPONSE));
       expect(echo.haActionsSubscribed).toBe(false);
       expect(
         echo.sendHomeAssistantAction({ service: 'assist_satellite.announce', data: { message: 'Hi' } }),
@@ -474,6 +476,13 @@ describe('R9/R10 simulator', () => {
         isEvent: false,
       });
 
+      expect(echo.scanTag('hassmic_abc')).toBe(true);
+      await waitUntil(() =>
+        client.messages
+          .filter((m) => m.type === MSG.HOMEASSISTANT_ACTION_REQUEST)
+          .some((m) => decodeHomeAssistantAction(m.payload).service === 'esphome.tag_scanned'),
+      );
+
       expect(echo.requestHomeAssistantState('tag.hassmic_abc')).toBe(true);
       await waitUntil(() =>
         client.messages.some((m) => m.type === MSG.SUBSCRIBE_HOMEASSISTANT_STATE_RESPONSE),
@@ -496,6 +505,33 @@ describe('R9/R10 simulator', () => {
         entityId: 'tag.hassmic_abc',
         state: '2026-12-05T12:00:00.000Z',
       });
+    } finally {
+      client.socket.destroy();
+      await echo.stop();
+    }
+  });
+
+  it('keeps arbitration traffic off plaintext links, as hassmic does', async () => {
+    const echo = new FakeEcho();
+    const port = await echo.start();
+    const client = await rawPlaintextClient(port);
+    try {
+      client.send(MSG.SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST, encodeEmpty());
+      client.send(MSG.SUBSCRIBE_HOMEASSISTANT_STATES_REQUEST, encodeEmpty());
+      await waitUntil(() => echo.haActionsSubscribed && echo.haStatesSubscribed);
+
+      // `arb_scan` and `arb_request` send only to a keyed client.
+      expect(echo.scanTag('hassmic_plain')).toBe(false);
+      expect(echo.requestHomeAssistantState('tag.hassmic_plain')).toBe(false);
+      // An answer over a plaintext link is ignored too (hassmic's HA_STATE).
+      client.send(
+        MSG.HOMEASSISTANT_STATE_RESPONSE,
+        encodeHomeAssistantState({ entityId: 'tag.hassmic_plain', state: '2026-12-05T12:00:00.000Z' }),
+      );
+      // Same link and ordered: the ping's answer proves the state was handled.
+      client.send(MSG.PING_REQUEST, encodeEmpty());
+      await waitUntil(() => client.messages.some((message) => message.type === MSG.PING_RESPONSE));
+      expect(echo.homeAssistantStates).toHaveLength(0);
     } finally {
       client.socket.destroy();
       await echo.stop();

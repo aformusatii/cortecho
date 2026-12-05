@@ -90,11 +90,12 @@ is done once.
   switched there too.
 - **Voice control of the Echo's own settings**: ask the assistant to turn an
   exposed switch or light on or off, set a volume or number, choose a wake
-  word or press a button (restart, factory reset and firmware install included
-  when exposed). Each entity has an **Expose to voice** switch, defaulting to
-  Home Assistant's Assist choices: the light, switches and media player on;
-  everything else off until the owner says otherwise. Unexposed entities are
-  not in the assistant's instructions at all.
+  word or press a button. Each entity has an **Expose to voice** switch,
+  defaulting to Home Assistant's Assist choices: the light, switches and media
+  player on (except config and diagnostic entities), everything else off until
+  the owner says otherwise. Unexposed entities are not in the assistant's
+  instructions at all. Restart, factory reset and firmware install ask for a
+  spoken yes before they run.
 - **Assist timers**: "set a timer for 5 minutes on the pasta", "how long is
   left", pause/resume, add time, cancel one or all, and "stop the timer" while
   it rings. Timers run in Cortecho's memory per Echo (a restart loses them; up

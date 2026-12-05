@@ -68,6 +68,11 @@ describe('R7 Expose list', () => {
       firmware: false,
       wake_word_select: false,
       wake_word_select_2: false,
+      // Home Assistant's defaults skip every config/diagnostic entity, so a
+      // switch marked config is not exposed just because it is a switch.
+      wake_sound: false,
+      led_auto_brightness: false,
+      adaptive_brightness: false,
       // R9/R11: event entities and the Drop In service are exposable (off by
       // default); other services are not.
       wake_word: false,

@@ -2,11 +2,13 @@ import {
   canExposeObjectId,
   type EchoEntity,
   type EchoEntityCommand,
+  entityDisplayName,
   findMuteSwitch,
   WAKE_WORD_SELECT_OBJECT_IDS,
   type WakeWordDocument,
   type WakeWordInfo,
 } from '@cortecho/shared';
+import { createConfirmGate } from '../../mcp/confirmations.ts';
 import type { JsonSchema, ToolEntry, ToolSnapshotInput, ToolSource } from '../registry.ts';
 
 /** One Echo as the tool needs it; DeviceManager satisfies this structurally. */
@@ -27,7 +29,12 @@ export type EchoControlDevices = {
 export type EchoControlExposures = {
   isExposed(
     deviceId: number,
-    entity: { objectId: string; type: EchoEntity['type']; secret: boolean },
+    entity: {
+      objectId: string;
+      type: EchoEntity['type'];
+      secret: boolean;
+      entityCategory: EchoEntity['entityCategory'];
+    },
   ): boolean;
   isExposedObject(deviceId: number, objectId: string, fallback: boolean): boolean;
 };
@@ -129,13 +136,15 @@ type Target = {
  * R7: the voice agent's control of the Echo entities the owner exposed. Built
  * once per turn from the live entity list and the in-memory Expose list; the
  * Echo page and this tool send through the same DeviceManager command path.
- * The Expose list is the only gate (as Home Assistant's Assist), so the tool
- * is not destructive and no environment allow-list is involved.
+ * The Expose list is the gate (as Home Assistant's Assist), and restart,
+ * factory reset and a firmware install additionally wait for a spoken yes
+ * through the same confirm barrier as a connector tool, so the tool is not
+ * destructive and no environment allow-list is involved.
  */
 export function echoControlSource({ devices, exposures }: EchoControlOptions): ToolSource {
   return {
     id: 'plugins',
-    snapshot({ deviceId }: ToolSnapshotInput): ToolEntry[] {
+    snapshot({ settings, deviceId }: ToolSnapshotInput): ToolEntry[] {
       const targets: Target[] = [];
       for (const device of devices.listDevices()) {
         if (!device.enabled) continue;
@@ -164,11 +173,88 @@ export function echoControlSource({ devices, exposures }: EchoControlOptions): T
           description,
           parameters: PARAMETERS,
           source: 'plugins',
+          // A call that needs a spoken yes is never run in the turn that asked
+          // for it (the registry's confirm-by-voice barrier).
+          policy: 'confirm',
+          gate: confirmationGate(targets, speakingId, devices, settings.connectors.confirmWindowS),
           handler: async (args) => handle(args, { devices, speakingId, targets }),
         },
       ];
     },
   };
+}
+
+/** The risky-call barrier: the shared confirm gate, applied only to the effects that need a yes. */
+function confirmationGate(
+  targets: Target[],
+  speakingId: number | null,
+  devices: EchoControlDevices,
+  confirmWindowS: number,
+): NonNullable<ToolEntry['gate']> {
+  const confirm = createConfirmGate({
+    connectorName: 'echo_control',
+    exposedName: 'echo_control',
+    confirmWindowS,
+  });
+  return async (args, argumentsJson, context) => {
+    const risk = riskyCall(args, targets);
+    const question = risk === null ? null : spokenQuestion(risk, args, targets, speakingId, devices);
+    // Not risky, or a target that cannot be resolved (the handler reports why).
+    if (question === null) return { allow: true };
+    const result = await confirm(args, argumentsJson, context);
+    if (result.allow) return result;
+    // No conversation to confirm in (a direct tool call): keep the gate's error.
+    if (result.ok === false) return result;
+    return {
+      ...result,
+      output:
+        `pending: not done yet. Say exactly: "${question}" ` +
+        "Wait for the user's yes; when they say yes, call this tool again with exactly the same arguments. " +
+        'If they say no, do not run it.',
+    };
+  };
+}
+
+type Risk = 'restart' | 'factory_reset' | 'install_update';
+
+/** Only these three calls restart the Echo or change it irreversibly. */
+function riskyCall(args: Record<string, unknown>, targets: Target[]): Risk | null {
+  const action = String(args.action ?? '').trim();
+  if (action !== 'press' && action !== 'install_update') return null;
+  const wanted = fold(String(args.entity ?? ''));
+  for (const target of targets) {
+    for (const entity of target.entities) {
+      if (fold(entity.objectId) !== wanted && fold(entity.name) !== wanted) continue;
+      if (action === 'install_update' && entity.type === 'update') return 'install_update';
+      if (action === 'press' && entity.type === 'button') {
+        if (entity.objectId === 'factory_reset') return 'factory_reset';
+        if (entity.objectId === 'restart') return 'restart';
+      }
+    }
+  }
+  return null;
+}
+
+/** The short spoken question the model must read, naming the effect and the Echo. */
+function spokenQuestion(
+  risk: Risk,
+  args: Record<string, unknown>,
+  targets: Target[],
+  speakingId: number | null,
+  devices: EchoControlDevices,
+): string | null {
+  let name: string;
+  try {
+    name = resolveTarget(args.device, speakingId, devices, targets).name;
+  } catch {
+    // The handler reports the real problem (unknown or unexposed Echo).
+    return null;
+  }
+  if (risk === 'install_update') return `This installs firmware on ${name} and restarts it. Should I?`;
+  if (risk === 'factory_reset') {
+    return `This factory-resets ${name} and forgets its Wi-Fi and key. Should I?`;
+  }
+  return `This restarts ${name}. Should I?`;
 }
 
 function exposedWakeWordSelects(
@@ -188,6 +274,7 @@ function buildDescription(targets: Target[]): string {
   const lines = [
     'Controls the Echo entities the owner exposed to voice. Omit "device" for the Echo that heard the request; name an Echo to use another one, and if several match ask which one.',
     'Use the entity object id. "value" is the number, or the brightness/volume percent from 0 to 100; "option" is a select option; "color" is #rrggbb.',
+    'Actions that restart the Echo or change it irreversibly (a press of restart or factory_reset, install_update) need a spoken yes: the first call only prepares them, you then say exactly what will happen and ask, and call again with the same arguments when the user agrees.',
   ];
   for (const target of targets) {
     lines.push('', `${target.name}:`);
@@ -199,6 +286,8 @@ function buildDescription(targets: Target[]): string {
 
 function describeEntity(entity: EchoEntity): string {
   const actions = ACTIONS_BY_TYPE[entity.type]?.join(', ') ?? 'get';
+  // Services report no name (only the object id): use the readable label.
+  const label = entityDisplayName(entity);
   switch (entity.type) {
     case 'switch':
       return `- ${entity.objectId} (switch): ${onOff(entity.state)}. Actions: ${actions}.`;
@@ -207,7 +296,7 @@ function describeEntity(entity: EchoEntity): string {
     case 'select':
       return `- ${entity.objectId} (select): ${entity.state ?? 'unknown'}. Options: ${entity.options.join(', ')}. Actions: ${actions}.`;
     case 'button':
-      return `- ${entity.objectId} (button "${entity.name}"). Actions: ${actions}.`;
+      return `- ${entity.objectId} (button "${label}"). Actions: ${actions}.`;
     case 'light':
       return `- ${entity.objectId} (light): ${lightText(entity.state)}. Actions: ${actions}.`;
     case 'media_player':
@@ -221,9 +310,9 @@ function describeEntity(entity: EchoEntity): string {
     case 'text_sensor':
       return `- ${entity.objectId} (text sensor): "${truncate(entity.state ?? 'unknown', 80)}". Actions: get.`;
     case 'event':
-      return `- ${entity.objectId} (event "${entity.name}"): last ${entity.state ?? 'none'}. Actions: get.`;
+      return `- ${entity.objectId} (event "${label}"): last ${entity.state ?? 'none'}. Actions: get.`;
     case 'service':
-      return `- ${entity.objectId} (service "${entity.name}"): ${entity.description ?? ''}. Actions: ${actions}.`;
+      return `- ${entity.objectId} (service "${label}"): ${entity.description ?? ''}. Actions: ${actions}.`;
     default:
       // Every current type is handled above; a future one stays unreadable.
       return '- an entity type the tool does not know. Actions: get.';
@@ -388,7 +477,12 @@ function selectEntity(
   const folded = fold(query);
   let matches = entities.filter((entity) => fold(entity.objectId) === folded);
   if (matches.length === 0) {
-    matches = entities.filter((entity) => fold(entity.name) === folded || fold(entity.objectId) === folded);
+    matches = entities.filter(
+      (entity) =>
+        fold(entity.name) === folded ||
+        fold(entity.objectId) === folded ||
+        fold(entityDisplayName(entity)) === folded,
+    );
   }
   if (matches.length === 0) return null;
   if (matches.length > 1) {
@@ -459,9 +553,10 @@ function commandFor(entity: EchoEntity, action: Action, args: Record<string, unk
 }
 
 /**
- * M3's rule: the media player's mute action writes the Echo's own mute switch
- * (hassmic acts on that; the media command only exists on newer builds), and
- * falls back to the media command when the switch is not exposed or listed.
+ * Muting is part of the media player the owner exposed, so it always goes
+ * through the Echo's own `mute` switch when that is listed (hassmic acts on
+ * the switch; its media command ignores mute/unmute). The media command is
+ * only the fallback for a build that lists no mute switch.
  */
 async function setMuted(
   target: Target,
@@ -471,7 +566,7 @@ async function setMuted(
   devices: EchoControlDevices,
 ): Promise<unknown> {
   const muteSwitch = findMuteSwitch(live);
-  if (muteSwitch && target.allowed.has(muteSwitch.objectId)) {
+  if (muteSwitch) {
     const confirmed = await devices.commandEntity(target.id, muteSwitch.key, {
       type: 'switch',
       state: muted,

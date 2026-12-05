@@ -48,6 +48,15 @@ test.describe('Echo settings', () => {
     await expect(sound.getByRole('switch', { name: 'Mute', exact: true })).not.toBeChecked();
     await expect(sound.locator('[data-entity="media_player"]')).toContainText('Idle');
     await expect(page.getByRole('region', { name: 'System' })).toContainText('2026.11.08');
+
+    // Services carry no display name: rows read as labels, not raw object ids.
+    const lights = page.getByRole('region', { name: 'Lights' });
+    await expect(lights.locator('[data-entity="light_ring_leds"]')).toContainText('Light ring LEDs');
+    const multiEcho = page.getByRole('region', { name: 'Multi-Echo' });
+    const arbitration = multiEcho.locator('[data-entity="arbitration_key"]');
+    await expect(arbitration).toContainText('Arbitration key');
+    await expect(arbitration).not.toContainText('arbitration_key');
+
     if (testInfo.project.name === 'desktop') await saveScreenshot(page, testInfo, 'echo-settings');
 
     // The Sendspin token is hidden until an explicit reveal, then hides again.

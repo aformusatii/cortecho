@@ -116,6 +116,21 @@ describe('entity commands round trips', () => {
   });
 });
 
+describe('the Echo half ignores what hassmic ignores', () => {
+  it('does not act on the media player mute/unmute command', () => {
+    const entities = new FakeEntities();
+    const media = entities.findByObjectId('media_player');
+    if (media?.type !== 'media_player') throw new Error('media player missing');
+    expect(media.state?.muted).toBe(false);
+    // on_mp_command: volume, stop and a media URL; mute/unmute are the mute
+    // switch, so the reported state (what the client sees) never changes.
+    entities.applyCommand({ type: 'media_player', key: media.key, command: 'mute' });
+    expect(media.state?.muted).toBe(false);
+    entities.applyCommand({ type: 'media_player', key: media.key, command: 'unmute' });
+    expect(media.state?.muted).toBe(false);
+  });
+});
+
 describe('R11 encrypted message size', () => {
   it('keeps a full 24-LED service call far below the 8 KiB hassmic limit', () => {
     const message = encodeEntityCommand({

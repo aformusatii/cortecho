@@ -147,7 +147,7 @@ describe('POST /api/devices/:id/entities/:key/command', () => {
     });
   });
 
-  it('drives the media player volume, mute, URL and stop', async () => {
+  it('drives the media player volume, URL and stop', async () => {
     const { runtime, id } = await connected();
     const media = entity(runtime, id, 'media_player');
     const volume = await command(runtime, id, media.key, {
@@ -159,14 +159,14 @@ describe('POST /api/devices/:id/entities/:key/command', () => {
     if (volumeEntity.type !== 'media_player' || !volumeEntity.state) throw new Error('media state');
     expect(volumeEntity.state.volume).toBeCloseTo(0.7);
 
-    const mute = await command(runtime, id, media.key, {
-      type: 'media_player',
-      command: 'mute',
-    });
-    expect(mute.status).toBe(200);
-    expect((await json<EchoEntityCommandResult>(mute)).entity).toMatchObject({
-      type: 'media_player',
-      state: { muted: true },
+    // Mute is the Echo's own `mute` switch (hassmic ignores the media
+    // player's mute/unmute command), so it is not part of this route's write.
+    const mute = entity(runtime, id, 'mute');
+    const muted = await command(runtime, id, mute.key, { type: 'switch', state: true });
+    expect(muted.status).toBe(200);
+    expect((await json<EchoEntityCommandResult>(muted)).entity).toMatchObject({
+      type: 'switch',
+      state: true,
     });
 
     const play = await command(runtime, id, media.key, {

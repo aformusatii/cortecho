@@ -144,6 +144,20 @@ describe('wake word API', () => {
     expect(await json<WakeWordDocument>(one)).toMatchObject({ active: ['alexa_en'] });
   });
 
+  it('serializes two writes in flight so each reports the Echo state', async () => {
+    const { runtime, id } = await connected();
+    const put = (active: string[]) =>
+      runtime.app.request(`/api/devices/${id}/wake-word`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active }),
+      });
+    const [first, second] = await Promise.all([put(['alexa_en']), put(['echo_en'])]);
+    expect(await json<WakeWordDocument>(first)).toMatchObject({ active: ['alexa_en'] });
+    expect(await json<WakeWordDocument>(second)).toMatchObject({ active: ['echo_en'] });
+    expect(runtime.devices.wakeWordDocument(id).active).toEqual(['echo_en']);
+  });
+
   it('refuses an empty list, unknown ids, and an offline Echo', async () => {
     const { runtime, id } = await connected();
     const empty = await runtime.app.request(`/api/devices/${id}/wake-word`, {
