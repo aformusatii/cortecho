@@ -12,7 +12,13 @@ describe('the 30 s margin', () => {
   afterEach(() => echo.restoreMirrored());
 
   test('a late, long follow-up answer is cut in time and still answered', async () => {
-    await echo.setDeviceSetting({ 'followUp.maxWaitMs': 20_000 });
+    // Do not depend on the model's listen_for_reply wait_seconds: it picked 8 s
+    // for a 20 s request. `always` keeps the mic open for the VAD's wait, which
+    // this test sets to 20 s, so the late answer still lands inside it.
+    await echo.setDeviceSetting({
+      'followUp.mode': 'always',
+      'vad.noSpeechTimeoutMs': 20_000,
+    });
     const ask = await echo.wake('Ask me to describe my day, and give me twenty seconds before I start.');
     expect(ask.listensAgain).toBe(true);
 
