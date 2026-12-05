@@ -9,8 +9,10 @@ import type {
   EchoProbeFailure,
   EchoProbeResult,
   EchoProblem,
+  EntityExposureResult,
   WakeWordDocument,
 } from '@cortecho/shared';
+import { canExposeEntity, canExposeObjectId, WAKE_WORD_SELECT_OBJECT_IDS } from '@cortecho/shared';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Config } from '../../config.ts';
 import { env, isProduction } from '../../env.ts';
@@ -31,6 +33,7 @@ import type { ToolRegistry } from '../../tools/registry.ts';
 import type { SettingsStore } from '../settings/settings-store.ts';
 import type { TurnsRepository } from '../turns/turns.repository.ts';
 import { type Device, type DevicesRepository, DuplicateDeviceError } from './devices.repository.ts';
+import type { EntityExposureStore } from './entity-exposures.ts';
 import { EntityStore } from './entity-store.ts';
 import { checkHost, resolveHost } from './host.ts';
 
@@ -87,6 +90,8 @@ export type DeviceManagerOptions = {
   linkTimeoutMs?: number;
   /** How long a stateful entity write waits for the Echo's state (tests shorten it). */
   confirmTimeoutMs?: number;
+  /** R7: the owner's per-entity Expose list, kept in memory and SQLite. */
+  exposures: EntityExposureStore;
 };
 
 /** POST /api/devices/:id/accept-device without a reported name. */
@@ -200,7 +205,7 @@ export class DeviceManager {
     return this.runtimes.get(deviceId)?.pipeline ?? null;
   }
 
-  /** One Echo's entities and states, secrets masked. */
+  /** One Echo's entities and states, secrets masked, plus the R7 exposure map. */
   entitiesDocument(deviceId: number): EchoEntitiesDocument {
     const runtime = this.runtimes.get(deviceId);
     return {
@@ -208,7 +213,68 @@ export class DeviceManager {
       listed: runtime?.entities.listed ?? false,
       updatedAt: runtime?.entities.updatedAt ?? null,
       entities: runtime?.entities.publicList() ?? [],
+      exposures: this.entityExposures(deviceId),
     };
+  }
+
+  /** The effective "Expose to voice" values for every control the store knows. */
+  entityExposures(deviceId: number): Record<string, boolean> {
+    const runtime = this.runtimes.get(deviceId);
+    const entities = runtime?.entities.publicList() ?? [];
+    const exposures: Record<string, boolean> = {};
+    for (const entity of entities) {
+      if (!canExposeObjectId(entities, entity.objectId)) continue;
+      exposures[entity.objectId] = this.options.exposures.isExposed(deviceId, entity);
+    }
+    const wake = this.wakeWordDocument(deviceId);
+    if (wake.connected && wake.loaded && wake.available.length > 0) {
+      exposures[WAKE_WORD_SELECT_OBJECT_IDS.first] = this.options.exposures.isExposedObject(
+        deviceId,
+        WAKE_WORD_SELECT_OBJECT_IDS.first,
+        false,
+      );
+      if (wake.maxActive > 1) {
+        exposures[WAKE_WORD_SELECT_OBJECT_IDS.second] = this.options.exposures.isExposedObject(
+          deviceId,
+          WAKE_WORD_SELECT_OBJECT_IDS.second,
+          false,
+        );
+      }
+    }
+    return exposures;
+  }
+
+  /**
+   * R7: one owner's Expose switch. The object id must be a listed entity the
+   * tool can handle, or one of the app-side wake-word selects; secrets and
+   * service/event entities are refused.
+   */
+  setEntityExposure(deviceId: number, objectId: string, exposed: boolean): EntityExposureResult {
+    const runtime = this.runtimes.get(deviceId);
+    const matches = runtime?.entities.list().filter((entity) => entity.objectId === objectId) ?? [];
+    if (matches.length > 0) {
+      if (matches.some((entity) => entity.secret)) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Secrets are never exposed to voice.');
+      }
+      if (!matches.every(canExposeEntity)) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'This entity cannot be exposed to voice yet.');
+      }
+      this.options.exposures.set(deviceId, objectId, exposed);
+      return { objectId, exposed };
+    }
+
+    const wake = this.wakeWordDocument(deviceId);
+    const isWakeWord =
+      wake.connected &&
+      wake.loaded &&
+      wake.available.length > 0 &&
+      (objectId === WAKE_WORD_SELECT_OBJECT_IDS.first ||
+        (wake.maxActive > 1 && objectId === WAKE_WORD_SELECT_OBJECT_IDS.second));
+    if (!isWakeWord) {
+      throw new AppError(404, 'NOT_FOUND', 'The Echo does not list that entity.');
+    }
+    this.options.exposures.set(deviceId, objectId, exposed);
+    return { objectId, exposed };
   }
 
   /** One secret's raw state, only from the explicit reveal route. Never logged. */
@@ -556,6 +622,7 @@ export class DeviceManager {
     this.runtimes.delete(deviceId);
     this.problems.delete(deviceId);
     this.options.settings.removeDevice(deviceId);
+    this.options.exposures.removeDevice(deviceId);
     if (runtime) await this.stopRuntime(runtime);
     this.recomputeDuplicateNames();
   }

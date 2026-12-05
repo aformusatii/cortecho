@@ -1,10 +1,11 @@
-import type { DeviceStatus, EchoEntity } from '@cortecho/shared';
+import { canExposeObjectId, type DeviceStatus, type EchoEntity } from '@cortecho/shared';
 import { useState } from 'react';
 import { Badge } from '@/components/ui/badge.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { useRevealEntitySecret } from '../api/entities.queries.ts';
 import type { EntityGroup } from '../entity-groups.ts';
 import { EntityControl } from './EntityControls.tsx';
+import { EntityExposeSwitch } from './EntityExposeSwitch.tsx';
 import { formatNumber, stateText } from './entity-format.ts';
 
 /** Types that R3-R6 can write; everything else stays a reported value. */
@@ -23,10 +24,12 @@ function EntityRow({
   entity,
   device,
   entities,
+  exposures,
 }: {
   entity: EchoEntity;
   device: DeviceStatus;
   entities: EchoEntity[];
+  exposures: Record<string, boolean>;
 }) {
   const reveal = useRevealEntitySecret(device.id);
   const [shown, setShown] = useState<string | null>(null);
@@ -47,6 +50,20 @@ function EntityRow({
         )}
         {entity.type === 'update' && entity.state?.releaseSummary && (
           <p className="text-xs text-muted-foreground">{entity.state.releaseSummary}</p>
+        )}
+        {entity.secret ? (
+          <p className="mt-1 text-xs text-muted-foreground">Never exposed to voice</p>
+        ) : canExposeObjectId(entities, entity.objectId) ? (
+          <div className="mt-1">
+            <EntityExposeSwitch
+              deviceId={device.id}
+              objectId={entity.objectId}
+              name={entity.name}
+              exposed={exposures[entity.objectId] === true}
+            />
+          </div>
+        ) : (
+          <p className="mt-1 text-xs text-muted-foreground">Not available to voice yet</p>
         )}
       </div>
       <dd className="flex min-w-0 flex-wrap items-center justify-start gap-2 text-sm sm:justify-end">
@@ -114,10 +131,12 @@ export function EntityGroupSection({
   group,
   entities,
   device,
+  exposures,
 }: {
   group: EntityGroup;
   entities: EchoEntity[];
   device: DeviceStatus;
+  exposures: Record<string, boolean>;
 }) {
   return (
     <section aria-label={group} className="rounded-xl border bg-card p-4 shadow-xs">
@@ -127,7 +146,13 @@ export function EntityGroupSection({
       </div>
       <dl className="mt-2">
         {entities.map((entity) => (
-          <EntityRow key={entity.key} entity={entity} device={device} entities={entities} />
+          <EntityRow
+            key={entity.key}
+            entity={entity}
+            device={device}
+            entities={entities}
+            exposures={exposures}
+          />
         ))}
       </dl>
     </section>

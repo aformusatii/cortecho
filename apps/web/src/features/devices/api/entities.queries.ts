@@ -2,6 +2,8 @@ import type {
   EchoEntitiesDocument,
   EchoEntityCommand,
   EchoEntityCommandResult,
+  EntityExposureResult,
+  EntityExposureUpdate,
   SecretEntityValue,
   WakeWordDocument,
   WakeWordSet,
@@ -81,6 +83,33 @@ export function useEntityCommand(id: number) {
       queryClient.setQueryData<EchoEntitiesDocument>(entityKeys.entities(id), {
         ...current,
         entities: current.entities.map((candidate) => (candidate.key === entity.key ? entity : candidate)),
+      });
+    },
+  });
+}
+
+/**
+ * R7: the owner's "Expose to voice" switch. The response is the stored value;
+ * put it in the entities document so every row (and the wake-word section)
+ * shows the same server truth without an optimistic update.
+ */
+export function useSetEntityExposure(id: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ objectId, exposed }: { objectId: string } & EntityExposureUpdate) =>
+      apiRequest<EntityExposureResult>(`/api/devices/${id}/exposures/${encodeURIComponent(objectId)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ exposed }),
+      }),
+    onSuccess: ({ objectId, exposed }) => {
+      const current = queryClient.getQueryData<EchoEntitiesDocument>(entityKeys.entities(id));
+      if (!current) {
+        void queryClient.invalidateQueries({ queryKey: entityKeys.entities(id) });
+        return;
+      }
+      queryClient.setQueryData<EchoEntitiesDocument>(entityKeys.entities(id), {
+        ...current,
+        exposures: { ...current.exposures, [objectId]: exposed },
       });
     },
   });

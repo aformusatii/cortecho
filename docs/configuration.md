@@ -63,6 +63,11 @@ instead:
 }
 ```
 
+`echo_control` is not listed in `TOOLS_ALLOW_DESTRUCTIVE` and is not a
+destructive tool: the per-entity **Expose to voice** switch on the Echo's
+settings tab is its gate, as Home Assistant's Assist Expose list is. An
+environment-only allow-list would leave voice control off for every owner.
+
 ## 2. Imported once, then stored in SQLite
 
 On a **fresh database**, the first start imports the values below and

@@ -1,4 +1,5 @@
 import type { Config } from '../config.ts';
+import { type EchoControlOptions, echoControlSource } from './plugins/echo-control.ts';
 import { echoTestTool } from './plugins/echo-test.ts';
 import { homeAssistantServiceTool, homeAssistantStateTool } from './plugins/home-assistant.ts';
 import { httpRequestTool } from './plugins/http-request.ts';
@@ -21,4 +22,13 @@ export function buildToolRegistry(config: Config): ToolRegistry {
     .register(homeAssistantStateTool(tools.homeAssistant))
     .register(homeAssistantServiceTool(tools.homeAssistant))
     .register(runScriptTool(tools.shellScripts));
+}
+
+/**
+ * R7: the voice control tool needs the live devices, so it is added after the
+ * DeviceManager exists. A turn's snapshot then reads only the in-memory entity
+ * lists and Expose list.
+ */
+export function registerEchoControl(tools: ToolRegistry, options: EchoControlOptions): void {
+  tools.addSource(echoControlSource(options));
 }

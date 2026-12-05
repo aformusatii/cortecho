@@ -35,7 +35,7 @@ test.describe('Echo settings', () => {
       await expect(page.getByRole('region', { name: group })).toBeVisible({ timeout: 15_000 });
     }
     const sound = page.getByRole('region', { name: 'Sound and media' });
-    await expect(sound.getByRole('switch', { name: 'Mute' })).not.toBeChecked();
+    await expect(sound.getByRole('switch', { name: 'Mute', exact: true })).not.toBeChecked();
     await expect(sound.locator('[data-entity="media_player"]')).toContainText('Idle');
     await expect(page.getByRole('region', { name: 'System' })).toContainText('2026.11.08');
     if (testInfo.project.name === 'desktop') await saveScreenshot(page, testInfo, 'echo-settings');
@@ -71,7 +71,7 @@ test.describe('Echo settings', () => {
       data: { objectId: 'mute', value: true },
     });
     expect(changed.status()).toBe(204);
-    await expect(sound.getByRole('switch', { name: 'Mute' })).toBeChecked({ timeout: 10_000 });
+    await expect(sound.getByRole('switch', { name: 'Mute', exact: true })).toBeChecked({ timeout: 10_000 });
   });
 
   test('disables the wake word controls when the Echo has no models', async ({ page, request }) => {

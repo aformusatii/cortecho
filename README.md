@@ -88,6 +88,13 @@ is done once.
   identify/stop-ringing, restart and factory reset behind confirmations, and
   firmware check/install with progress. The wake word (and wake word 2) is
   switched there too.
+- **Voice control of the Echo's own settings**: ask the assistant to turn an
+  exposed switch or light on or off, set a volume or number, choose a wake
+  word or press a button (restart, factory reset and firmware install included
+  when exposed). Each entity has an **Expose to voice** switch, defaulting to
+  Home Assistant's Assist choices: the light, switches and media player on;
+  everything else off until the owner says otherwise. Unexposed entities are
+  not in the assistant's instructions at all.
 - **A web UI**: live connection state, turn history and timings, all settings
   (no restart), per-Echo tunings.
 - **A fake Echo** for development: the whole voice loop with no hardware.

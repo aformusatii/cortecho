@@ -34,7 +34,7 @@ test.describe('Echo controls (R3/R4)', () => {
     const lights = page.getByRole('region', { name: 'Lights' });
 
     // Switch: the control shows the reported state.
-    const mute = sound.getByRole('switch', { name: 'Mute' });
+    const mute = sound.getByRole('switch', { name: 'Mute', exact: true });
     await expect(mute).not.toBeChecked({ timeout: 15_000 });
     await mute.click();
     await expect(mute).toBeChecked();

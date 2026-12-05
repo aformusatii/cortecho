@@ -8,6 +8,7 @@ import { runDoctor } from './doctor/checks.ts';
 import { env, isProduction, REPO_ROOT } from './env.ts';
 import { DeviceManager } from './features/devices/device-manager.ts';
 import { createDevicesRepository } from './features/devices/devices.repository.ts';
+import { createEntityExposuresRepository, EntityExposureStore } from './features/devices/entity-exposures.ts';
 import { importDeviceFromEnvironment, warnStaleDeviceEnvironment } from './features/devices/import.ts';
 import { createDiscoveryRepository } from './features/discovery/discovery.repository.ts';
 import { DiscoveryService } from './features/discovery/discovery.service.ts';
@@ -30,7 +31,7 @@ import { AgentSessions } from './pipeline/agent-sessions.ts';
 import { ReplyAudioStore } from './pipeline/reply-audio.ts';
 import { missingProviders } from './pipeline/services.ts';
 import { createVoiceServices } from './pipeline/voice-services.ts';
-import { buildToolRegistry } from './tools/index.ts';
+import { buildToolRegistry, registerEchoControl } from './tools/index.ts';
 
 const log = createLogger('server');
 const config = loadConfig();
@@ -86,6 +87,7 @@ const replies = new ReplyAudioStore(config.reply.ttlMs);
 // One conversation memory for the whole process; each speaker has its own key
 // (`device:<id>` for an Echo, `web` for /api/ask without one).
 const sessions = new AgentSessions();
+const exposures = new EntityExposureStore(createEntityExposuresRepository(db));
 
 const devices = new DeviceManager({
   repository: devicesRepository,
@@ -96,7 +98,10 @@ const devices = new DeviceManager({
   sessions,
   config,
   tools,
+  exposures,
 });
+// R7 needs the live devices, so it is added once the manager exists.
+registerEchoControl(tools, { devices, exposures });
 // Discovery is memory-only and must never block startup: mDNS failures are a
 // warning, the subnet scan runs in the background after the server is up.
 const discovery = new DiscoveryService({

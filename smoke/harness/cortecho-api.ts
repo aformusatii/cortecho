@@ -1,6 +1,11 @@
 import type {
   DeviceSettingsDocument,
   DeviceStatus,
+  EchoEntitiesDocument,
+  EchoEntityCommand,
+  EchoEntityCommandResult,
+  EntityExposureResult,
+  EntityExposureUpdate,
   Health,
   SayResponse,
   SettingsDocument,
@@ -116,6 +121,26 @@ export class CortechoApi {
 
   turns(deviceId: number, limit = 20): Promise<Turn[]> {
     return this.request<Turn[]>(`/api/turns?limit=${limit}&deviceId=${deviceId}`);
+  }
+
+  /** The Echo's live entities, states and R7 exposure map. */
+  entities(deviceId: number): Promise<EchoEntitiesDocument> {
+    return this.request<EchoEntitiesDocument>(`/api/devices/${deviceId}/entities`);
+  }
+
+  commandEntity(deviceId: number, key: number, command: EchoEntityCommand): Promise<EchoEntityCommandResult> {
+    return this.request<EchoEntityCommandResult>(`/api/devices/${deviceId}/entities/${key}/command`, {
+      ...this.json(command),
+      method: 'POST',
+    });
+  }
+
+  putExposure(deviceId: number, objectId: string, exposed: boolean): Promise<EntityExposureResult> {
+    const body: EntityExposureUpdate = { exposed };
+    return this.request<EntityExposureResult>(
+      `/api/devices/${deviceId}/exposures/${encodeURIComponent(objectId)}`,
+      { ...this.json(body), method: 'PUT' },
+    );
   }
 
   say(text: string, { deviceId, all }: { deviceId?: number; all?: boolean } = {}): Promise<SayResponse> {

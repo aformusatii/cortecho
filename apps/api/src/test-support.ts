@@ -9,6 +9,7 @@ import type { EsphomeClient } from './esphome/client.ts';
 import { normalizeMac } from './esphome/mac.ts';
 import { DeviceManager } from './features/devices/device-manager.ts';
 import { createDevicesRepository } from './features/devices/devices.repository.ts';
+import { createEntityExposuresRepository, EntityExposureStore } from './features/devices/entity-exposures.ts';
 import { createDiscoveryRepository } from './features/discovery/discovery.repository.ts';
 import { DiscoveryService } from './features/discovery/discovery.service.ts';
 import type { MdnsBrowser } from './features/discovery/mdns.ts';
@@ -27,7 +28,7 @@ import type { PromptDevice } from './pipeline/prompt-layers.ts';
 import { ReplyAudioStore } from './pipeline/reply-audio.ts';
 import type { AgentReply, VoiceServices } from './pipeline/services.ts';
 import type { VoicePipeline } from './pipeline/voice-pipeline.ts';
-import { buildToolRegistry } from './tools/index.ts';
+import { buildToolRegistry, registerEchoControl } from './tools/index.ts';
 
 /**
  * Test doubles for the AI services. Every call is recorded; behaviour can be
@@ -210,6 +211,7 @@ export function createTestRuntime({
   tools.addSource(new McpToolSource({ manager: mcp }));
   const replies = new ReplyAudioStore(config.reply.ttlMs);
   const sessions = new AgentSessions();
+  const exposures = new EntityExposureStore(createEntityExposuresRepository(db));
   const devices = new DeviceManager({
     repository,
     settings,
@@ -222,7 +224,9 @@ export function createTestRuntime({
     production,
     linkTimeoutMs,
     confirmTimeoutMs,
+    exposures,
   });
+  registerEchoControl(tools, { devices, exposures });
   const discovery = new DiscoveryService({
     devices,
     repository: createDiscoveryRepository(db),
@@ -288,6 +292,7 @@ export function createTestRuntime({
     turns,
     replies,
     settings,
+    exposures,
     created,
     // Convenience for the single-Echo tests; absent only when no device was created.
     client: firstRuntime?.client as unknown as EsphomeClient,

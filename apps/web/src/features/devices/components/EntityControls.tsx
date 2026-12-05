@@ -1,4 +1,4 @@
-import type { DeviceStatus, EchoEntity } from '@cortecho/shared';
+import { type DeviceStatus, type EchoEntity, findMuteSwitch } from '@cortecho/shared';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
@@ -195,10 +195,9 @@ function MediaControl({
   const state = entity.state;
   const disabled = command.isPending || state === null;
   // Home Assistant writes the Echo's mute switch, which hassmic acts on; the
-  // media player's own mute command only exists on newer hassmic builds.
-  const muteSwitch = entities.find(
-    (candidate) => candidate.objectId === 'mute' && candidate.type === 'switch',
-  ) as Extract<EchoEntity, { type: 'switch' }> | undefined;
+  // media player's own mute command only exists on newer hassmic builds. The
+  // same lookup serves the R7 voice tool.
+  const muteSwitch = findMuteSwitch(entities) ?? undefined;
   const muted = muteSwitch ? muteSwitch.state === true : (state?.muted ?? false);
 
   function setMuted(next: boolean) {

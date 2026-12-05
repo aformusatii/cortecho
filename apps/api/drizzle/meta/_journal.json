@@ -50,6 +50,13 @@
       "when": 1795273704490,
       "tag": "0006_minor_onslaught",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796481488959,
+      "tag": "0007_eminent_aaron_stack",
+      "breakpoints": true
     }
   ]
 }

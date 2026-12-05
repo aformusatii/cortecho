@@ -104,6 +104,34 @@ switches without a restart. An empty available list (engine set to Home
 Assistant, or no models) disables the controls and links to the Echo's
 `web_ui_address`.
 
+## Voice control (R7)
+
+The voice agent gets one tool, `echo_control`, built per turn from the Echoes'
+live entity lists and the owner's Expose list. It sends the same command
+messages as the Echo page (`SwitchCommandRequest`, `NumberCommandRequest`,
+`SelectCommandRequest`, `LightCommandRequest`, `MediaPlayerCommandRequest`,
+`ButtonCommandRequest`, `UpdateCommandRequest`) over the same one link, through
+the same `DeviceManager.commandEntity` validation and confirmation path. It is
+not destructive: the per-entity "Expose to voice" switch is the gate, as Home
+Assistant's Assist Expose list is.
+
+An entity that is not exposed is absent from the tool description entirely.
+The defaults follow D3: the light, switches and the media player are exposed;
+numbers, selects, buttons and the firmware update are not. Sensors, binary
+sensors and text sensors can be exposed for read-only questions and start off;
+services and events wait for M7. Secrets are never exposable. The list is one
+SQLite row per device + `object_id` (synthetic wake-word ids included), and
+never touches the Echo.
+
+A request without an Echo name targets the Echo that heard it; a name targets
+that Echo, and several matches make the tool ask which one. A web `/api/ask`
+turn has no speaking Echo and must name one. The tool returns the state the
+Echo confirmed, so the spoken answer matches the report.
+
+Media mute/unmute uses the Echo's own `mute` switch when it is listed and
+exposed, exactly as the Echo page does; the media player's own mute command is
+the fallback for builds that do not list the switch.
+
 ## Rules that keep the Echo from hanging
 
 The Echo gives up on its own after more than **30 s in one state**

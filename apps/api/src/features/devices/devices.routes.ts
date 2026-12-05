@@ -6,6 +6,7 @@ import {
   deviceSettingsPatchSchema,
   deviceUpdateSchema,
   echoEntityCommandSchema,
+  entityExposureSchema,
   type InstructionsDocument,
   isSecretSetting,
   wakeWordSetSchema,
@@ -237,6 +238,14 @@ export function createDevicesRoutes(runtime: VoiceRuntime) {
         const key = entityKey(c.req.param('key'));
         const body = c.req.valid('json');
         return c.json({ entity: await manager.commandEntity(id, key, body) });
+      })
+
+      // R7: one owner's "Expose to voice" switch. The effective map rides on GET /entities.
+      .put('/devices/:id/exposures/:objectId', validate('json', entityExposureSchema), (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const { exposed } = c.req.valid('json');
+        return c.json(manager.setEntityExposure(id, c.req.param('objectId'), exposed));
       })
 
       // R2: the wake words the Echo offers and which ones listen now.

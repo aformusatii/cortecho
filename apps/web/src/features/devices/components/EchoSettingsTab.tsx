@@ -9,23 +9,29 @@ import { EntityGroupSection } from './EntityGroupSection.tsx';
 import { WakeWordSection } from './WakeWordSection.tsx';
 
 /**
- * R1/R2: what the Echo itself reports, read-only for now. The entity list is
- * generated from the Echo, grouped like Home Assistant, and never filtered by
- * name; anything unknown lands in Other. The wake word is the one writable
- * control in this milestone.
+ * R1-R7: what the Echo itself reports. The entity list is generated from the
+ * Echo, grouped like Home Assistant, and never filtered by name; anything
+ * unknown lands in Other. "Expose to voice" is the owner's gate for the
+ * assistant's echo_control tool; the wake word selects are exposed the same way.
  */
 export function EchoSettingsTab({ device }: { device: DeviceStatus }) {
   const entities = useQuery(entitiesQueryOptions(device.id));
   const groups = groupEntities(entities.data?.entities ?? []);
+  const exposures = entities.data?.exposures ?? {};
 
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
         These are the settings the Echo reports. Values update while you watch; a change is shown only after
-        the Echo confirms it.
+        the Echo confirms it. Use <span className="font-medium">Expose to voice</span> to let the assistant
+        read or change an entity; only exposed entities are in its instructions.
       </p>
 
-      <WakeWordSection deviceId={device.id} />
+      <WakeWordSection
+        deviceId={device.id}
+        exposures={exposures}
+        exposuresReady={entities.data !== undefined}
+      />
 
       {entities.isPending ? (
         <div role="status" aria-busy="true" className="space-y-3">
@@ -65,6 +71,7 @@ export function EchoSettingsTab({ device }: { device: DeviceStatus }) {
             group={group.group}
             entities={group.entities}
             device={device}
+            exposures={exposures}
           />
         ))
       )}

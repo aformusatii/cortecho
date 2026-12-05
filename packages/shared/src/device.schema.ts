@@ -335,7 +335,26 @@ export type EchoEntitiesDocument = {
   updatedAt: string | null;
   /** Secrets (`sendspin_pairing_token`) have `state: null` and `secret: true`. */
   entities: EchoEntity[];
+  /**
+   * The effective "Expose to voice" value for every listed object id. The
+   * synthetic wake-word select ids appear while the Echo offers wake words.
+   */
+  exposures: Record<string, boolean>;
 };
+
+/**
+ * The Echo's own mute switch, which hassmic acts on; the media player's own
+ * mute command only exists on newer builds. Home Assistant writes this switch
+ * too, so the Echo page and the voice tool share this one lookup.
+ */
+export function findMuteSwitch(
+  entities: readonly EchoEntity[],
+): Extract<EchoEntity, { type: 'switch' }> | null {
+  for (const entity of entities) {
+    if (entity.objectId === 'mute' && entity.type === 'switch') return entity;
+  }
+  return null;
+}
 
 /** GET /api/devices/:id/entities/:key/secret: one explicit reveal, never cached. */
 export type SecretEntityValue = {
@@ -383,6 +402,65 @@ export type EchoEntityCommand = z.infer<typeof echoEntityCommandSchema>;
 export type EchoEntityCommandResult = {
   entity: EchoEntity;
 };
+
+/**
+ * R7: the app-side object ids of the wake-word selects. They are not Echo
+ * entities (the Echo offers them through VoiceAssistantConfiguration), so they
+ * use their own ids in the same exposure table.
+ */
+export const WAKE_WORD_SELECT_OBJECT_IDS = {
+  first: 'wake_word_select',
+  second: 'wake_word_select_2',
+} as const;
+export type WakeWordSelectObjectId =
+  (typeof WAKE_WORD_SELECT_OBJECT_IDS)[keyof typeof WAKE_WORD_SELECT_OBJECT_IDS];
+
+/** PUT /api/devices/:id/exposures/:objectId. */
+export const entityExposureSchema = z.object({ exposed: z.boolean() });
+export type EntityExposureUpdate = z.infer<typeof entityExposureSchema>;
+
+export type EntityExposureResult = {
+  objectId: string;
+  exposed: boolean;
+};
+
+/**
+ * R7: what the voice tool can handle. Sensors are readable with `get`;
+ * services and events stay out until their milestone (M7), and secrets never.
+ */
+export const VOICE_EXPOSABLE_ENTITY_TYPES = [
+  'switch',
+  'number',
+  'select',
+  'button',
+  'light',
+  'media_player',
+  'update',
+  'sensor',
+  'binary_sensor',
+  'text_sensor',
+] as const;
+export type VoiceExposableEntityType = (typeof VOICE_EXPOSABLE_ENTITY_TYPES)[number];
+
+const VOICE_EXPOSABLE: ReadonlySet<EchoEntityType> = new Set(VOICE_EXPOSABLE_ENTITY_TYPES);
+
+export function canExposeEntity(entity: Pick<EchoEntity, 'type' | 'secret'>): boolean {
+  return !entity.secret && VOICE_EXPOSABLE.has(entity.type);
+}
+
+/**
+ * The Expose list is keyed by object id, and hassmic lists a couple of ids
+ * twice (the Drop In service and its text sensor). An id is exposable only
+ * when every entity sharing it is: exposing half of a duplicate would make
+ * the voice tool's lookup ambiguous.
+ */
+export function canExposeObjectId(
+  entities: readonly Pick<EchoEntity, 'objectId' | 'type' | 'secret'>[],
+  objectId: string,
+): boolean {
+  const matches = entities.filter((entity) => entity.objectId === objectId);
+  return matches.length > 0 && matches.every(canExposeEntity);
+}
 
 // ---------------------------------------------------------------------------
 // Wake word (R2): the Echo's VoiceAssistantConfigurationResponse, kept live.

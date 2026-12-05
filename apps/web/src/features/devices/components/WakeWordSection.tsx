@@ -1,10 +1,11 @@
-import type { WakeWordInfo } from '@cortecho/shared';
+import { WAKE_WORD_SELECT_OBJECT_IDS, type WakeWordInfo } from '@cortecho/shared';
 import { useQuery } from '@tanstack/react-query';
 import { ExternalLinkIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button.tsx';
 import { Skeleton } from '@/components/ui/skeleton.tsx';
 import { useSetWakeWord, wakeWordQueryOptions } from '../api/entities.queries.ts';
+import { EntityExposeSwitch } from './EntityExposeSwitch.tsx';
 
 /** Same word in two languages: Home Assistant shows both, so the language must disambiguate. */
 function label(word: WakeWordInfo, available: WakeWordInfo[]): string {
@@ -19,7 +20,15 @@ function label(word: WakeWordInfo, available: WakeWordInfo[]): string {
  * may be "No wake word", the first may not. Only the Echo's reported value is
  * shown, never an optimistic one.
  */
-export function WakeWordSection({ deviceId }: { deviceId: number }) {
+export function WakeWordSection({
+  deviceId,
+  exposures,
+  exposuresReady,
+}: {
+  deviceId: number;
+  exposures: Record<string, boolean>;
+  exposuresReady: boolean;
+}) {
   const wakeWord = useQuery(wakeWordQueryOptions(deviceId));
   const save = useSetWakeWord(deviceId);
   const [error, setError] = useState<string | null>(null);
@@ -114,9 +123,10 @@ export function WakeWordSection({ deviceId }: { deviceId: number }) {
         </div>
       ) : (
         <div className="mt-3 grid gap-4 sm:max-w-xl sm:grid-cols-2">
-          <label className="space-y-1 text-sm">
-            <span className="font-medium">Wake word</span>
+          <div className="space-y-1 text-sm">
+            <span className="block font-medium">Wake word</span>
             <select
+              aria-label="Wake word"
               className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60"
               value={first}
               disabled={!canChoose || save.isPending}
@@ -131,12 +141,20 @@ export function WakeWordSection({ deviceId }: { deviceId: number }) {
                 </option>
               ))}
             </select>
-          </label>
+            <EntityExposeSwitch
+              deviceId={deviceId}
+              objectId={WAKE_WORD_SELECT_OBJECT_IDS.first}
+              name="Wake word"
+              exposed={exposures[WAKE_WORD_SELECT_OBJECT_IDS.first] === true}
+              disabled={!exposuresReady}
+            />
+          </div>
 
           {document.maxActive > 1 && (
-            <label className="space-y-1 text-sm">
-              <span className="font-medium">Wake word 2</span>
+            <div className="space-y-1 text-sm">
+              <span className="block font-medium">Wake word 2</span>
               <select
+                aria-label="Wake word 2"
                 className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60"
                 value={second}
                 disabled={!canChoose || save.isPending || !first}
@@ -151,7 +169,14 @@ export function WakeWordSection({ deviceId }: { deviceId: number }) {
                     </option>
                   ))}
               </select>
-            </label>
+              <EntityExposeSwitch
+                deviceId={deviceId}
+                objectId={WAKE_WORD_SELECT_OBJECT_IDS.second}
+                name="Wake word 2"
+                exposed={exposures[WAKE_WORD_SELECT_OBJECT_IDS.second] === true}
+                disabled={!exposuresReady}
+              />
+            </div>
           )}
         </div>
       )}

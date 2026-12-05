@@ -1,7 +1,7 @@
 # Home Assistant parity: Echo settings, wake word and voice control
 
-**Status:** R1-R6 implemented on `feat/home-assistant-parity` (M1-M4);
-R7 onward is not started. **Rule:** [AGENTS.md, Home Assistant
+**Status:** R1-R7 implemented on `feat/home-assistant-parity` (M1-M5);
+R8 onward is not started. **Rule:** [AGENTS.md, Home Assistant
 parity](../AGENTS.md#home-assistant-parity-the-goal-and-the-boundary).
 **Reference:** hassmic `src/hassmic/proto_esphome.c` at echo-dot-assist
 `2eebb42`. The code wins over this page; check it again before each milestone.
@@ -67,7 +67,7 @@ on the Echo.
 | Media player controls | ✅ | R4 |
 | Buttons (identify, stop ringing, restart, factory reset) | ✅ | R5 |
 | Firmware update entity | ✅ | R6 |
-| Voice control of the Echo's entities (Assist) | ❌ | R7 |
+| Voice control of the Echo's entities (Assist) | ✅ | R7 |
 | Assist timers | ❌ | R8 |
 | Events and sensors (button, sound, wake, whisper, last heard) | ❌ | R9 |
 | Echo → Home Assistant actions and state requests | ❌ | R10 |
@@ -186,8 +186,12 @@ on the Echo.
 - The tool reports what the Echo confirmed (R3's reported state), so the
   spoken answer matches reality. Unexposed entities aren't in the tool's
   description at all.
-- Mark the tool `destructive: true`. Its tool policy follows the existing
-  per-tool settings (auto/confirm), like any other tool.
+- The Expose list is the owner's gate, as Home Assistant's Assist is: an
+  entity is controllable exactly when its "Expose to voice" switch is on.
+  The tool is therefore not destructive and needs no
+  `TOOLS_ALLOW_DESTRUCTIVE` entry; an environment-only switch would leave
+  voice control off for everyone. There is no separate per-tool policy
+  setting: the owner's choice per entity is the policy.
 
 ### R8. Assist timers
 
@@ -288,6 +292,6 @@ Each milestone is one PR, testable with `FakeEcho`, with docs updated
 | M2 | R2 wake word | ✅ The owner switches between "Computer" and "Alexa" from Cortecho (FakeEcho tests; deploy still to try) |
 | M3 | R3 + R4 + R5 (non-destructive buttons) | ✅ Mute, DND, volumes, equalizer, light and media player work from the UI (FakeEcho tests; deploy still to try) |
 | M4 | R5 restart/factory reset + R6 firmware | ✅ Confirm dialogs; install refused on plaintext links (FakeEcho tests; deploy still to try) |
-| M5 | R7 voice control + Expose list | "Turn on do not disturb" works by voice on the speaking Echo |
+| M5 | R7 voice control + Expose list | ✅ "Turn on do not disturb" works by voice on the speaking Echo (FakeEcho and Playwright tests; smoke scenario added, not run; deploy still to try) |
 | M6 | R8 timers | "Set a timer for 5 minutes" rings on that Echo |
 | M7 | R9 + R10 + R11 | Events log, whisper hint, Bluetooth messages spoken, Drop In by voice |

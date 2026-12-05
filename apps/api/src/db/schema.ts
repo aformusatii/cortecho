@@ -1,6 +1,6 @@
 import { TURN_OUTCOMES, TURN_SOURCES } from '@cortecho/shared';
 import { sql } from 'drizzle-orm';
-import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { check, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 /**
  * The Echos the gateway serves. One row per hassmic (ESPHome API) instance.
@@ -46,6 +46,27 @@ export const devices = sqliteTable(
 
 export type DeviceRow = typeof devices.$inferSelect;
 export type NewDeviceRow = typeof devices.$inferInsert;
+
+/**
+ * R7: the owner's "Expose to voice" choice per entity object id. Absent means
+ * the built-in default, so a later change to the defaults still reaches rows
+ * the owner never touched. `object_id` rather than `key` because the Echo's key
+ * changes between links; synthetic wake-word ids use the same table.
+ */
+export const entityExposures = sqliteTable(
+  'entity_exposures',
+  {
+    deviceId: integer('device_id')
+      .notNull()
+      .references(() => devices.id, { onDelete: 'cascade' }),
+    objectId: text('object_id').notNull(),
+    exposed: integer('exposed', { mode: 'boolean' }).notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.deviceId, table.objectId] })],
+);
+
+export type EntityExposureRow = typeof entityExposures.$inferSelect;
 
 /** MACs the owner chose to hide from the Discovered section (spec §5.3). */
 export const discoveryIgnored = sqliteTable('discovery_ignored', {
