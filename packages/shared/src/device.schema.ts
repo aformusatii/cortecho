@@ -154,3 +154,220 @@ export type TestSoundResult = {
   /** The URL the Echo was given (a current reply id). */
   url: string;
 };
+
+// ---------------------------------------------------------------------------
+// The Echo's own entities (R1): live from hassmic, never stored in SQLite.
+// One discriminated union so later milestones can add commands by type.
+// ---------------------------------------------------------------------------
+
+export const ECHO_ENTITY_CATEGORIES = ['none', 'config', 'diagnostic'] as const;
+export type EchoEntityCategory = (typeof ECHO_ENTITY_CATEGORIES)[number];
+
+export const ECHO_ENTITY_TYPES = [
+  'binary_sensor',
+  'sensor',
+  'text_sensor',
+  'switch',
+  'number',
+  'select',
+  'button',
+  'light',
+  'media_player',
+  'update',
+  'event',
+  'service',
+] as const;
+export type EchoEntityType = (typeof ECHO_ENTITY_TYPES)[number];
+
+/** Fields every entity carries. `key` is the ESPHome key (identity, even for duplicate object ids). */
+const entityBase = {
+  key: z.number().int().nonnegative(),
+  objectId: z.string(),
+  name: z.string(),
+  icon: z.string().nullable(),
+  entityCategory: z.enum(ECHO_ENTITY_CATEGORIES),
+  deviceClass: z.string().nullable(),
+  disabledByDefault: z.boolean(),
+  /** `sendspin_pairing_token`: the state is null in the list until explicitly revealed. */
+  secret: z.boolean(),
+};
+
+export const echoLightStateSchema = z.object({
+  on: z.boolean(),
+  brightness: z.number(),
+  colorMode: z.number().int(),
+  colorBrightness: z.number(),
+  red: z.number(),
+  green: z.number(),
+  blue: z.number(),
+  effect: z.string(),
+});
+export type EchoLightState = z.infer<typeof echoLightStateSchema>;
+
+export const echoMediaPlayerStateSchema = z.object({
+  state: z.number().int(),
+  volume: z.number(),
+  muted: z.boolean(),
+});
+export type EchoMediaPlayerState = z.infer<typeof echoMediaPlayerStateSchema>;
+
+export const echoUpdateStateSchema = z.object({
+  inProgress: z.boolean(),
+  hasProgress: z.boolean(),
+  progress: z.number(),
+  currentVersion: z.string(),
+  latestVersion: z.string(),
+  title: z.string(),
+  releaseSummary: z.string(),
+  releaseUrl: z.string(),
+});
+export type EchoUpdateState = z.infer<typeof echoUpdateStateSchema>;
+
+export const echoBinarySensorEntitySchema = z.object({
+  ...entityBase,
+  type: z.literal('binary_sensor'),
+  state: z.boolean().nullable(),
+});
+
+export const echoSensorEntitySchema = z.object({
+  ...entityBase,
+  type: z.literal('sensor'),
+  unit: z.string().nullable(),
+  state: z.number().nullable(),
+});
+
+export const echoTextSensorEntitySchema = z.object({
+  ...entityBase,
+  type: z.literal('text_sensor'),
+  state: z.string().nullable(),
+});
+
+export const echoSwitchEntitySchema = z.object({
+  ...entityBase,
+  type: z.literal('switch'),
+  state: z.boolean().nullable(),
+});
+
+export const echoNumberEntitySchema = z.object({
+  ...entityBase,
+  type: z.literal('number'),
+  unit: z.string().nullable(),
+  min: z.number(),
+  max: z.number(),
+  step: z.number(),
+  mode: z.number().int(),
+  state: z.number().nullable(),
+});
+
+export const echoSelectEntitySchema = z.object({
+  ...entityBase,
+  type: z.literal('select'),
+  options: z.array(z.string()),
+  state: z.string().nullable(),
+});
+
+export const echoButtonEntitySchema = z.object({
+  ...entityBase,
+  type: z.literal('button'),
+});
+
+export const echoLightEntitySchema = z.object({
+  ...entityBase,
+  type: z.literal('light'),
+  colorModes: z.array(z.number().int()),
+  effects: z.array(z.string()),
+  state: echoLightStateSchema.nullable(),
+});
+
+export const echoMediaPlayerEntitySchema = z.object({
+  ...entityBase,
+  type: z.literal('media_player'),
+  state: echoMediaPlayerStateSchema.nullable(),
+});
+
+export const echoUpdateEntitySchema = z.object({
+  ...entityBase,
+  type: z.literal('update'),
+  state: echoUpdateStateSchema.nullable(),
+});
+
+export const echoEventEntitySchema = z.object({
+  ...entityBase,
+  type: z.literal('event'),
+  eventTypes: z.array(z.string()),
+  state: z.string().nullable(),
+});
+
+export const echoServiceArgumentSchema = z.object({
+  name: z.string(),
+  type: z.number().int(),
+});
+export type EchoServiceArgument = z.infer<typeof echoServiceArgumentSchema>;
+
+export const echoServiceEntitySchema = z.object({
+  ...entityBase,
+  type: z.literal('service'),
+  args: z.array(echoServiceArgumentSchema),
+  description: z.string().nullable(),
+});
+
+export const echoEntitySchema = z.discriminatedUnion('type', [
+  echoBinarySensorEntitySchema,
+  echoSensorEntitySchema,
+  echoTextSensorEntitySchema,
+  echoSwitchEntitySchema,
+  echoNumberEntitySchema,
+  echoSelectEntitySchema,
+  echoButtonEntitySchema,
+  echoLightEntitySchema,
+  echoMediaPlayerEntitySchema,
+  echoUpdateEntitySchema,
+  echoEventEntitySchema,
+  echoServiceEntitySchema,
+]);
+export type EchoEntity = z.infer<typeof echoEntitySchema>;
+
+/** GET /api/devices/:id/entities: what the Echo reported on this link. */
+export type EchoEntitiesDocument = {
+  connected: boolean;
+  /** True once ListEntitiesDoneResponse arrived on this link. */
+  listed: boolean;
+  updatedAt: string | null;
+  /** Secrets (`sendspin_pairing_token`) have `state: null` and `secret: true`. */
+  entities: EchoEntity[];
+};
+
+/** GET /api/devices/:id/entities/:key/secret: one explicit reveal, never cached. */
+export type SecretEntityValue = {
+  value: string;
+};
+
+// ---------------------------------------------------------------------------
+// Wake word (R2): the Echo's VoiceAssistantConfigurationResponse, kept live.
+// ---------------------------------------------------------------------------
+
+export const wakeWordInfoSchema = z.object({
+  id: z.string(),
+  wakeWord: z.string(),
+  languages: z.array(z.string()),
+});
+export type WakeWordInfo = z.infer<typeof wakeWordInfoSchema>;
+
+export const wakeWordDocumentSchema = z.object({
+  available: z.array(wakeWordInfoSchema),
+  active: z.array(z.string()),
+  /** As reported (hassmic sends at least 1 with a local engine); 0 when none was sent. */
+  maxActive: z.number().int().min(0),
+  connected: z.boolean(),
+  /** True once a configuration response arrived on this link. */
+  loaded: z.boolean(),
+  /** The `web_ui_address` entity, for the Echo's own settings page. */
+  webUiAddress: z.string().nullable(),
+});
+export type WakeWordDocument = z.infer<typeof wakeWordDocumentSchema>;
+
+/** PUT /api/devices/:id/wake-word. Hassmic ignores an empty list, so it is refused. */
+export const wakeWordSetSchema = z.object({
+  active: z.array(z.string().trim().min(1)).min(1).max(2),
+});
+export type WakeWordSet = z.infer<typeof wakeWordSetSchema>;

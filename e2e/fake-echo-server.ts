@@ -35,17 +35,66 @@ const echoes = await Promise.all(
   }),
 );
 
+function readJson(request: import('node:http').IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => chunks.push(chunk));
+    request.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    request.on('error', reject);
+  });
+}
+
 const control = createServer((request, response) => {
   if (request.method === 'POST' && request.url === '/reset') {
     echoes.forEach((echo, position) => {
       const index = ECHOES[position]?.index;
       echo.setApiKey(index === KEYED_INDEX ? Buffer.from(keyedKey) : null);
+      echo.resetEntityStates();
+      echo.resetWakeWords();
     });
     response.writeHead(204).end();
     return;
   }
   if (request.method === 'GET' && request.url === '/health') {
     response.writeHead(200, { 'Content-Type': 'text/plain' }).end('ok');
+    return;
+  }
+  const stateMatch = /^\/echo\/(\d+)\/state$/.exec(request.url ?? '');
+  if (request.method === 'POST' && stateMatch) {
+    const echo = echoes[Number(stateMatch[1]) - 1];
+    void readJson(request).then((body) => {
+      const { objectId, value } = body as { objectId?: string; value?: boolean | number | string };
+      const ok =
+        echo !== undefined &&
+        typeof objectId === 'string' &&
+        (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') &&
+        echo.setEntityValue(objectId, value);
+      response.writeHead(ok ? 204 : 404).end();
+    });
+    return;
+  }
+  const wakeMatch = /^\/echo\/(\d+)\/wake-words$/.exec(request.url ?? '');
+  if (request.method === 'POST' && wakeMatch) {
+    const echo = echoes[Number(wakeMatch[1]) - 1];
+    void readJson(request).then((body) => {
+      const { words, active, maxActive } = body as {
+        words?: { id: string; wakeWord: string; languages: string[] }[];
+        active?: string[];
+        maxActive?: number;
+      };
+      if (!echo || !Array.isArray(words) || !Array.isArray(active)) {
+        response.writeHead(400).end();
+        return;
+      }
+      echo.setWakeWords(words, active, maxActive ?? 2);
+      response.writeHead(204).end();
+    });
     return;
   }
   response.writeHead(404).end();

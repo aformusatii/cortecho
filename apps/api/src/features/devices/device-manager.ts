@@ -3,19 +3,23 @@ import type {
   ApiErrorCode,
   DeviceKind,
   DeviceStatus,
+  EchoEntitiesDocument,
   EchoProbeFailure,
   EchoProbeResult,
   EchoProblem,
+  WakeWordDocument,
 } from '@cortecho/shared';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Config } from '../../config.ts';
 import { env, isProduction } from '../../env.ts';
 import { probeEcho, setKeyOnUnkeyedEcho } from '../../esphome/adopt.ts';
 import { EsphomeClient } from '../../esphome/client.ts';
+import type { EntityCommand } from '../../esphome/entity-messages.ts';
 import { normalizeMac } from '../../esphome/mac.ts';
-import type { DeviceInfo } from '../../esphome/messages.ts';
+import type { DeviceInfo, VoiceAssistantConfiguration } from '../../esphome/messages.ts';
 import { parseApiKey } from '../../esphome/noise.ts';
 import { posixTimezone } from '../../esphome/timezone.ts';
+import { AppError } from '../../lib/errors.ts';
 import { createLogger, errorMessage } from '../../lib/logger.ts';
 import type { AgentSessions } from '../../pipeline/agent-sessions.ts';
 import type { ReplyAudioStore } from '../../pipeline/reply-audio.ts';
@@ -25,6 +29,7 @@ import type { ToolRegistry } from '../../tools/registry.ts';
 import type { SettingsStore } from '../settings/settings-store.ts';
 import type { TurnsRepository } from '../turns/turns.repository.ts';
 import { type Device, type DevicesRepository, DuplicateDeviceError } from './devices.repository.ts';
+import { EntityStore } from './entity-store.ts';
 import { checkHost, resolveHost } from './host.ts';
 
 const log = createLogger('devices');
@@ -41,6 +46,11 @@ export type DeviceRuntime = {
   reportedNodeName: string | null;
   /** The MAC the Echo reported at its last connect (accepted together with the node name). */
   reportedMac: string | null;
+  /** The entity list and latest states from this link (never the database). */
+  entities: EntityStore;
+  /** The VoiceAssistantConfigurationResponse from this link. */
+  wakeWord: VoiceAssistantConfiguration | null;
+  wakeWordLoaded: boolean;
 };
 
 export type DeviceManagerOptions = {
@@ -171,6 +181,108 @@ export class DeviceManager {
 
   pipeline(deviceId: number): VoicePipeline | null {
     return this.runtimes.get(deviceId)?.pipeline ?? null;
+  }
+
+  /** One Echo's entities and states, secrets masked. */
+  entitiesDocument(deviceId: number): EchoEntitiesDocument {
+    const runtime = this.runtimes.get(deviceId);
+    return {
+      connected: runtime?.client.isConnected ?? false,
+      listed: runtime?.entities.listed ?? false,
+      updatedAt: runtime?.entities.updatedAt ?? null,
+      entities: runtime?.entities.publicList() ?? [],
+    };
+  }
+
+  /** One secret's raw state, only from the explicit reveal route. Never logged. */
+  revealEntitySecret(deviceId: number, key: number): string | null {
+    const entity = this.runtimes.get(deviceId)?.entities.get(key);
+    if (!entity?.secret || entity.type !== 'text_sensor') return null;
+    return entity.state;
+  }
+
+  /** The Echo's wake word configuration plus where its own settings page is. */
+  wakeWordDocument(deviceId: number): WakeWordDocument {
+    const runtime = this.runtimes.get(deviceId);
+    const web = runtime?.entities.findByObjectId('web_ui_address');
+    const address =
+      web?.type === 'text_sensor' && typeof web.state === 'string' && /^https?:\/\//.test(web.state)
+        ? web.state
+        : null;
+    return {
+      available: runtime?.wakeWord?.available ?? [],
+      active: runtime?.wakeWord?.active ?? [],
+      maxActive: runtime?.wakeWord?.maxActive ?? 0,
+      connected: runtime?.client.isConnected ?? false,
+      loaded: runtime?.wakeWordLoaded ?? false,
+      webUiAddress: address,
+    };
+  }
+
+  /**
+   * An owner's wake word choice: send the ids in order, then ask the Echo what
+   * it actually reports. Empty lists are refused (hassmic ignores them).
+   */
+  async setWakeWord(deviceId: number, active: string[]): Promise<WakeWordDocument> {
+    const runtime = this.runtimes.get(deviceId);
+    if (!runtime?.device.enabled || !runtime.client.isConnected) {
+      throw new AppError(409, 'ECHO_UNAVAILABLE', 'This Echo is not connected.');
+    }
+    const config = runtime.wakeWord;
+    if (!runtime.wakeWordLoaded || !config || config.available.length === 0) {
+      throw new AppError(
+        409,
+        'ECHO_UNAVAILABLE',
+        'This Echo has no wake words Cortecho can choose. Use its settings page to set the engine and install models.',
+      );
+    }
+    const unique = [...new Set(active)];
+    if (unique.length === 0) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Pick at least one wake word.');
+    }
+    const max = config.maxActive > 0 ? Math.min(config.maxActive, 2) : 2;
+    if (unique.length > max) {
+      throw new AppError(400, 'VALIDATION_ERROR', `This Echo can listen for at most ${max} wake words.`, {
+        active: `Pick at most ${max}.`,
+      });
+    }
+    const available = new Set(config.available.map((word) => word.id));
+    const unknown = unique.find((id) => !available.has(id));
+    if (unknown !== undefined) {
+      throw new AppError(400, 'VALIDATION_ERROR', `The Echo does not offer the wake word ${unknown}.`, {
+        active: 'Pick a wake word from the list.',
+      });
+    }
+    if (!runtime.client.sendWakeWordConfiguration(unique)) {
+      throw new AppError(409, 'ECHO_UNAVAILABLE', 'This Echo is not connected.');
+    }
+    try {
+      const reported = await runtime.client.requestWakeWordConfiguration(3000);
+      runtime.wakeWord = reported;
+      runtime.wakeWordLoaded = true;
+    } catch {
+      throw new AppError(409, 'ECHO_UNAVAILABLE', 'The Echo did not confirm the new wake word.');
+    }
+    return this.wakeWordDocument(deviceId);
+  }
+
+  /** The generic command path later milestones use (no HTTP write route yet). */
+  sendEntityCommand(deviceId: number, command: EntityCommand): void {
+    const runtime = this.runtimes.get(deviceId);
+    if (!runtime?.device.enabled || !runtime.client.isConnected) {
+      throw new AppError(409, 'ECHO_UNAVAILABLE', 'This Echo is not connected.');
+    }
+    const entity = runtime.entities.get(command.key);
+    if (!entity) throw new AppError(404, 'NOT_FOUND', 'The Echo does not list that entity.');
+    if (entity.type !== command.type) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'The command does not match the entity type.');
+    }
+    if (entity.secret) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'This entity cannot be changed.');
+    }
+    if (!runtime.client.sendEntityCommand(command)) {
+      throw new AppError(409, 'ECHO_UNAVAILABLE', 'This Echo is not connected.');
+    }
   }
 
   /** The current row for a device (a runtime's copy may be older). */
@@ -727,11 +839,31 @@ export class DeviceManager {
       pipeline,
       reportedNodeName: null,
       reportedMac: null,
+      entities: new EntityStore(),
+      wakeWord: null,
+      wakeWordLoaded: false,
     };
 
     client.on('device-info', (info) => this.onDeviceInfo(device.id, info));
-    client.on('connected', () => this.recomputeDuplicateNames());
-    client.on('disconnected', () => this.recomputeDuplicateNames());
+    client.on('connected', () => {
+      runtime.entities.reset();
+      runtime.wakeWord = null;
+      runtime.wakeWordLoaded = false;
+      this.recomputeDuplicateNames();
+    });
+    client.on('disconnected', () => {
+      runtime.entities.reset();
+      runtime.wakeWord = null;
+      runtime.wakeWordLoaded = false;
+      this.recomputeDuplicateNames();
+    });
+    client.on('entity-list', (entity) => runtime.entities.upsert(entity));
+    client.on('entity-list-done', () => runtime.entities.markListed());
+    client.on('entity-state', (update) => runtime.entities.setState(update));
+    client.on('wake-word-config', (config) => {
+      runtime.wakeWord = config;
+      runtime.wakeWordLoaded = true;
+    });
     return runtime;
   }
 

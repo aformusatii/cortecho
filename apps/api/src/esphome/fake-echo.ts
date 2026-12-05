@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
+import { decodeEntityCommand } from './entity-messages.ts';
+import { FakeEntities } from './fake-echo-entities.ts';
 import {
   type ApiMessage,
   encodeNoiseFrame,
@@ -14,11 +16,13 @@ import {
   decodeSubscribeVoiceAssistant,
   decodeVoiceAssistantEvent,
   decodeVoiceAssistantResponse,
+  decodeVoiceAssistantSetConfiguration,
   encodeAnnounceFinished,
   encodeDeviceInfo,
   encodeEmpty,
   encodeHelloResponse,
   encodeVoiceAssistantAudio,
+  encodeVoiceAssistantConfiguration,
   encodeVoiceAssistantRequest,
   MSG,
   VA_EVENT,
@@ -26,6 +30,8 @@ import {
   VA_FEATURE,
   VA_REQUEST_FLAG,
   type VaEventData,
+  type VoiceAssistantConfiguration,
+  type WakeWordInfo,
 } from './messages.ts';
 import { NoiseResponder } from './noise.ts';
 import { ProtoMessage, ProtoWriter } from './protobuf.ts';
@@ -117,6 +123,14 @@ export type FakeEchoOptions = {
   loseSetKeyResponses?: number;
   /** With `loseSetKeyResponses`: store the key before dropping (the realistic case). */
   storeKeyWhenLost?: boolean;
+  /** The wake words this Echo offers (defaults: Computer, Alexa, Echo). */
+  wakeWords?: WakeWordInfo[];
+  /** The ids listening now (default: Computer). */
+  activeWakeWords?: string[];
+  /** How many may listen at once (default 2, hassmic's CORE_WAKE_ACTIVE_MAX). */
+  maxActiveWakeWords?: number;
+  /** false = list no entities (for the empty-UI test); default true. */
+  realisticEntities?: boolean;
 };
 
 export type ReceivedEvent = { type: string; data: VaEventData };
@@ -155,6 +169,13 @@ const TIME_ASK_MS = 6 * 3600 * 1000; // hassmic's TIME_ASK_MS
 const TIMEOUT_TICK_MS = 25;
 const ZERO_PSK = Buffer.alloc(32);
 
+/** The simulator's wake words: enough to switch and to exercise Wake word 2. */
+export const DEFAULT_WAKE_WORDS: WakeWordInfo[] = [
+  { id: 'computer_en', wakeWord: 'Computer', languages: ['en'] },
+  { id: 'alexa_en', wakeWord: 'Alexa', languages: ['en'] },
+  { id: 'echo_en', wakeWord: 'Echo', languages: ['en'] },
+];
+
 /** hassmic's stop words (core_transcript), lower-cased. */
 const STOP_WORDS = [
   'stop',
@@ -179,6 +200,16 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
   private server: net.Server | null = null;
   private readonly connections = new Set<Connection>();
   private va: Connection | null = null;
+  /** Connections that subscribed to states (hassmic sends states only to them). */
+  private readonly stateClients = new Set<Connection>();
+  /** The simulator's entity catalogue and latest states. */
+  readonly entities = new FakeEntities();
+  /** Every VoiceAssistantSetConfiguration id list the app sent, in order. */
+  readonly wakeWordSetRequests: string[][] = [];
+  private wakeWords: WakeWordInfo[];
+  private activeWakeWords: string[];
+  private maxActiveWakeWords: number;
+  private readonly realisticEntities: boolean;
   private readonly options: Required<
     Omit<
       FakeEchoOptions,
@@ -300,8 +331,18 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
         VA_FEATURE.START_CONVERSATION,
       loseSetKeyResponses: 0,
       storeKeyWhenLost: false,
+      wakeWords: [],
+      activeWakeWords: [],
+      maxActiveWakeWords: 2,
+      realisticEntities: true,
       ...options,
     };
+    this.wakeWords = this.options.wakeWords.length ? this.options.wakeWords : DEFAULT_WAKE_WORDS;
+    this.activeWakeWords = this.options.activeWakeWords.length
+      ? this.options.activeWakeWords
+      : ['computer_en'];
+    this.maxActiveWakeWords = this.options.maxActiveWakeWords;
+    this.realisticEntities = this.options.realisticEntities;
     this.fetchAudio = this.options.fetchAudio;
     this.followUpAudio = this.options.followUpAudio;
     this.endOfRequest = this.options.endOfRequest;
@@ -319,6 +360,31 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
    */
   setApiKey(key: Buffer | null): void {
     this.options.apiKey = key;
+  }
+
+  /** The e2e control server's knobs: a different wake word set and a reset. */
+  setWakeWords(words: WakeWordInfo[], active: string[], maxActive = this.maxActiveWakeWords): void {
+    this.wakeWords = words;
+    this.activeWakeWords = active;
+    this.maxActiveWakeWords = maxActive;
+  }
+
+  resetWakeWords(): void {
+    this.wakeWords = DEFAULT_WAKE_WORDS;
+    this.activeWakeWords = ['computer_en'];
+    this.maxActiveWakeWords = 2;
+  }
+
+  resetEntityStates(): void {
+    this.entities.reset();
+  }
+
+  /** Change one state and tell every state subscriber, as hassmic does. */
+  setEntityValue(objectId: string, value: boolean | number | string): boolean {
+    const entity = this.entities.setByObjectId(objectId, value);
+    if (!entity) return false;
+    for (const message of this.entities.stateMessages([entity])) this.broadcastState(message);
+    return true;
   }
 
   start(): Promise<number> {
@@ -372,6 +438,7 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
     this.runs = 0;
     this.timedOut = false;
     this.aborted = false;
+    this.wakeWordSetRequests.length = 0;
   }
 
   /** Waits for the first VA event of `type` at or after index `from`. */
@@ -610,6 +677,7 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
     socket.on('error', () => {});
     socket.on('close', () => {
       this.connections.delete(conn);
+      this.stateClients.delete(conn);
       if (this.va === conn) {
         // The voice assistant's client left: pipelines end.
         this.va = null;
@@ -717,11 +785,18 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
         );
         return;
       case MSG.LIST_ENTITIES_REQUEST:
-        // hassmic answers with a media player entity + settings entities; the
-        // app never subscribes to states, so a bare "done" is enough here.
+        if (this.realisticEntities) {
+          for (const message of this.entities.listMessages())
+            this.sendTo(conn, message.type, message.payload);
+        }
         this.sendTo(conn, MSG.LIST_ENTITIES_DONE, encodeEmpty());
         return;
       case MSG.SUBSCRIBE_STATES:
+        this.stateClients.add(conn);
+        if (this.realisticEntities) {
+          for (const message of this.entities.stateMessages())
+            this.sendTo(conn, message.type, message.payload);
+        }
         this.askTime(true);
         return;
       case MSG.PING_REQUEST:
@@ -762,6 +837,51 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
       case MSG.VOICE_ASSISTANT_ANNOUNCE_REQUEST:
         void this.onAnnounce(conn, decodeAnnounceRequest(payload));
         return;
+      case MSG.VOICE_ASSISTANT_CONFIGURATION_REQUEST: {
+        const config: VoiceAssistantConfiguration = {
+          available: this.wakeWords,
+          active: this.activeWakeWords,
+          maxActive: this.maxActiveWakeWords,
+        };
+        this.sendTo(
+          conn,
+          MSG.VOICE_ASSISTANT_CONFIGURATION_RESPONSE,
+          encodeVoiceAssistantConfiguration(config),
+        );
+        return;
+      }
+      case MSG.VOICE_ASSISTANT_SET_CONFIGURATION: {
+        const requested = decodeVoiceAssistantSetConfiguration(payload);
+        this.wakeWordSetRequests.push(requested);
+        if (requested.length === 0) {
+          this.log('wake word: empty configuration ignored');
+          return;
+        }
+        const known = new Set(this.wakeWords.map((word) => word.id));
+        const picked: string[] = [];
+        for (const id of requested) {
+          if (!known.has(id)) this.log(`wake word: unknown "${id}", ignored`);
+          else if (!picked.includes(id) && picked.length < 2) picked.push(id);
+        }
+        if (picked.length > 0) this.activeWakeWords = picked;
+        return;
+      }
+      case MSG.SWITCH_COMMAND:
+      case MSG.NUMBER_COMMAND:
+      case MSG.SELECT_COMMAND:
+      case MSG.BUTTON_COMMAND:
+      case MSG.LIGHT_COMMAND:
+      case MSG.MEDIA_PLAYER_COMMAND:
+      case MSG.UPDATE_COMMAND:
+      case MSG.EXECUTE_SERVICE: {
+        const command = decodeEntityCommand(type, payload);
+        if (command) {
+          for (const entity of this.entities.applyCommand(command)) {
+            for (const message of this.entities.stateMessages([entity])) this.broadcastState(message);
+          }
+        }
+        return;
+      }
       case MSG.NOISE_ENCRYPTION_SET_KEY_REQUEST: {
         // Only over an encrypted link (zero PSK while no key is set), like hassmic.
         this.setKeyRequests += 1;
@@ -784,6 +904,10 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
         return;
       }
     }
+  }
+
+  private broadcastState(message: { type: number; payload: Buffer }): void {
+    for (const conn of this.stateClients) this.sendTo(conn, message.type, message.payload);
   }
 
   private defaultFriendlyName(): string {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  decodeVoiceAssistantConfiguration,
+  decodeVoiceAssistantSetConfiguration,
   encodeAnnounceFinished,
   encodeAnnounceRequest,
   encodeDeviceInfo,
@@ -9,9 +11,11 @@ import {
   encodeSetKeyRequest,
   encodeSubscribeVoiceAssistant,
   encodeVoiceAssistantAudio,
+  encodeVoiceAssistantConfiguration,
   encodeVoiceAssistantEvent,
   encodeVoiceAssistantRequest,
   encodeVoiceAssistantResponse,
+  encodeVoiceAssistantSetConfiguration,
   MSG,
   VA_EVENT,
   VA_FEATURE,
@@ -39,9 +43,39 @@ describe('message ids (proto_esphome.c enum, line 97)', () => {
     ['DEVICE_INFO_REQUEST', 9],
     ['DEVICE_INFO_RESPONSE', 10],
     ['LIST_ENTITIES_REQUEST', 11],
+    ['LIST_BINARY_SENSOR', 12],
+    ['LIST_LIGHT', 15],
+    ['LIST_SENSOR', 16],
+    ['LIST_SWITCH', 17],
+    ['LIST_TEXT_SENSOR', 18],
     ['LIST_ENTITIES_DONE', 19],
     ['SUBSCRIBE_STATES', 20],
+    ['BINARY_SENSOR_STATE', 21],
+    ['LIGHT_STATE', 24],
+    ['SENSOR_STATE', 25],
+    ['SWITCH_STATE', 26],
+    ['TEXT_SENSOR_STATE', 27],
+    ['LIGHT_COMMAND', 32],
+    ['SWITCH_COMMAND', 33],
     ['GET_TIME_REQUEST', 36],
+    ['LIST_SERVICE', 41],
+    ['EXECUTE_SERVICE', 42],
+    ['LIST_NUMBER', 49],
+    ['NUMBER_STATE', 50],
+    ['NUMBER_COMMAND', 51],
+    ['LIST_SELECT', 52],
+    ['SELECT_STATE', 53],
+    ['SELECT_COMMAND', 54],
+    ['LIST_BUTTON', 61],
+    ['BUTTON_COMMAND', 62],
+    ['LIST_MEDIA_PLAYER', 63],
+    ['MEDIA_PLAYER_STATE', 64],
+    ['MEDIA_PLAYER_COMMAND', 65],
+    ['LIST_EVENT', 107],
+    ['EVENT', 108],
+    ['LIST_UPDATE', 116],
+    ['UPDATE_STATE', 117],
+    ['UPDATE_COMMAND', 118],
     ['GET_TIME_RESPONSE', 37],
     ['SUBSCRIBE_VOICE_ASSISTANT_REQUEST', 89],
     ['VOICE_ASSISTANT_REQUEST', 90],
@@ -50,6 +84,9 @@ describe('message ids (proto_esphome.c enum, line 97)', () => {
     ['VOICE_ASSISTANT_AUDIO', 106],
     ['VOICE_ASSISTANT_ANNOUNCE_REQUEST', 119],
     ['VOICE_ASSISTANT_ANNOUNCE_FINISHED', 120],
+    ['VOICE_ASSISTANT_CONFIGURATION_REQUEST', 121],
+    ['VOICE_ASSISTANT_CONFIGURATION_RESPONSE', 122],
+    ['VOICE_ASSISTANT_SET_CONFIGURATION', 123],
     ['NOISE_ENCRYPTION_SET_KEY_REQUEST', 124],
     ['NOISE_ENCRYPTION_SET_KEY_RESPONSE', 125],
   ];
@@ -145,6 +182,25 @@ describe('field numbers (proto_esphome.c send_* / encode functions)', () => {
 
   it('NoiseEncryptionSetKeyRequest (SET_KEY_REQ, line 1732)', () => {
     expect(fieldsOf(encodeSetKeyRequest('a2V5'))).toEqual([1]);
+  });
+
+  it('VoiceAssistantSetConfiguration (VA_SET_CONFIG, line 1650)', () => {
+    expect(fieldsOf(encodeVoiceAssistantSetConfiguration(['a', 'b']))).toEqual([1]);
+    expect(decodeVoiceAssistantSetConfiguration(encodeVoiceAssistantSetConfiguration(['a', 'b']))).toEqual([
+      'a',
+      'b',
+    ]);
+  });
+
+  it('VoiceAssistantConfigurationResponse (send_va_config, line 1528)', () => {
+    const config = {
+      available: [{ id: 'computer_en', wakeWord: 'Computer', languages: ['en'] }],
+      active: ['computer_en'],
+      maxActive: 2,
+    };
+    const encoded = encodeVoiceAssistantConfiguration(config);
+    expect(fieldsOf(encoded)).toEqual([1, 2, 3]);
+    expect(decodeVoiceAssistantConfiguration(encoded)).toEqual(config);
   });
 
   it('DeviceInfoResponse (send_device_info, line 1494)', () => {

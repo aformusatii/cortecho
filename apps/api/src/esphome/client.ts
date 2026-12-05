@@ -1,7 +1,22 @@
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
-import type { EchoConnectionState, EchoEncryption, EchoInfo, EchoProblem } from '@cortecho/shared';
+import type {
+  EchoConnectionState,
+  EchoEncryption,
+  EchoEntity,
+  EchoInfo,
+  EchoProblem,
+} from '@cortecho/shared';
 import { createLogger, errorMessage } from '../lib/logger.ts';
+import {
+  decodeEntityListMessage,
+  decodeEntityStateMessage,
+  type EntityCommand,
+  type EntityStateUpdate,
+  encodeEntityCommand,
+  isEntityListMessageId,
+  isEntityStateMessageId,
+} from './entity-messages.ts';
 import {
   EncryptionRequiredError,
   encodeNoiseFrame,
@@ -18,6 +33,7 @@ import {
   decodeDeviceInfo,
   decodeHelloResponse,
   decodeVoiceAssistantAudio,
+  decodeVoiceAssistantConfiguration,
   decodeVoiceAssistantRequest,
   encodeAnnounceRequest,
   encodeEmpty,
@@ -26,6 +42,7 @@ import {
   encodeSubscribeVoiceAssistant,
   encodeVoiceAssistantEvent,
   encodeVoiceAssistantResponse,
+  encodeVoiceAssistantSetConfiguration,
   MSG,
   MSG_NAMES,
   VA_EVENT_NAMES,
@@ -33,6 +50,7 @@ import {
   type VaEventData,
   type VaEventType,
   type VoiceAssistantAudio,
+  type VoiceAssistantConfiguration,
   type VoiceAssistantRequest,
 } from './messages.ts';
 import { NoiseError, NoiseInitiator } from './noise.ts';
@@ -74,6 +92,13 @@ type ClientEvents = {
   'announce-finished': [{ success: boolean }];
   /** The Echo's DeviceInfoResponse (its node name is what the manager tracks). */
   'device-info': [DeviceInfo];
+  /** One ListEntities*Response, with no state yet. */
+  'entity-list': [EchoEntity];
+  /** ListEntitiesDoneResponse: the list is complete and states were subscribed. */
+  'entity-list-done': [];
+  /** One state change for an entity already in the list. */
+  'entity-state': [EntityStateUpdate];
+  'wake-word-config': [VoiceAssistantConfiguration];
   connected: [];
   disconnected: [];
 };
@@ -101,6 +126,10 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private pingTimer: NodeJS.Timeout | null = null;
   private lastSeenMs = 0;
+  /** One SubscribeStatesRequest per link, sent only after ListEntitiesDoneResponse. */
+  private statesSubscribed = false;
+  /** Unknown entity message ids are logged once, not on every reconnect. */
+  private readonly unknownEntityTypes = new Set<number>();
 
   state: EchoConnectionState = 'disconnected';
   connectedSince: Date | null = null;
@@ -191,6 +220,44 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
   sendAnnounce(request: AnnounceRequest): boolean {
     log.debug('→ announce', { text: request.text });
     return this.send(MSG.VOICE_ASSISTANT_ANNOUNCE_REQUEST, encodeAnnounceRequest(request));
+  }
+
+  /** The owner picked a wake word: ids in order, first first. Empty lists are never sent. */
+  sendWakeWordConfiguration(active: string[]): boolean {
+    if (active.length === 0) return false;
+    log.debug('→ wake word configuration', { active: active.length });
+    return this.send(MSG.VOICE_ASSISTANT_SET_CONFIGURATION, encodeVoiceAssistantSetConfiguration(active));
+  }
+
+  /**
+   * Asks for the wake word configuration and resolves with the answer. Used
+   * after a set, so the UI shows what the Echo reports, not what was sent.
+   */
+  requestWakeWordConfiguration(timeoutMs = 3000): Promise<VoiceAssistantConfiguration> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.off('wake-word-config', onConfig);
+        reject(new Error('the Echo did not report its wake word configuration'));
+      }, timeoutMs);
+      timer.unref();
+      const onConfig = (config: VoiceAssistantConfiguration) => {
+        clearTimeout(timer);
+        resolve(config);
+      };
+      this.once('wake-word-config', onConfig);
+      if (!this.send(MSG.VOICE_ASSISTANT_CONFIGURATION_REQUEST, encodeEmpty())) {
+        clearTimeout(timer);
+        this.off('wake-word-config', onConfig);
+        reject(new Error('the Echo is not connected'));
+      }
+    });
+  }
+
+  /** The one generic command path; the manager checks the entity before calling it. */
+  sendEntityCommand(command: EntityCommand): boolean {
+    const { type, payload } = encodeEntityCommand(command);
+    log.debug('→ entity command', { type: command.type, key: command.key });
+    return this.send(type, payload);
   }
 
   // -------------------------------------------------------------------------
@@ -380,8 +447,31 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
       case MSG.VOICE_ASSISTANT_ANNOUNCE_FINISHED:
         this.emit('announce-finished', decodeAnnounceFinished(payload));
         return;
+      case MSG.VOICE_ASSISTANT_CONFIGURATION_RESPONSE:
+        this.emit('wake-word-config', decodeVoiceAssistantConfiguration(payload));
+        return;
+      case MSG.LIST_ENTITIES_DONE:
+        if (!this.statesSubscribed) {
+          this.statesSubscribed = true;
+          this.send(MSG.SUBSCRIBE_STATES, encodeEmpty());
+        }
+        this.emit('entity-list-done');
+        return;
       default:
-      // Entity states and the like: we never subscribe to them, hassmic may still send a few.
+        if (isEntityListMessageId(type)) {
+          const entity = decodeEntityListMessage(type, payload);
+          if (entity) this.emit('entity-list', entity);
+          else if (!this.unknownEntityTypes.has(type)) {
+            this.unknownEntityTypes.add(type);
+            log.debug(`ignoring unknown entity type ${type}`);
+          }
+          return;
+        }
+        if (isEntityStateMessageId(type)) {
+          const update = decodeEntityStateMessage(type, payload);
+          if (update) this.emit('entity-state', update);
+        }
+      // Everything else: hassmic may send a few messages we do not use.
     }
   }
 
@@ -403,6 +493,11 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
     this.send(MSG.DEVICE_INFO_REQUEST, encodeEmpty());
     // Makes us the voice assistant client: hassmic logs "voice assistant: subscribed".
     this.send(MSG.SUBSCRIBE_VOICE_ASSISTANT_REQUEST, encodeSubscribeVoiceAssistant(true));
+    // Reads only: the entity list (states are subscribed after its Done) and
+    // the wake word configuration. Nothing here changes the Echo.
+    this.statesSubscribed = false;
+    this.send(MSG.LIST_ENTITIES_REQUEST, encodeEmpty());
+    this.send(MSG.VOICE_ASSISTANT_CONFIGURATION_REQUEST, encodeEmpty());
     this.startPing();
     this.emit('connected');
   }

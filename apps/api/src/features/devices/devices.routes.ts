@@ -7,6 +7,7 @@ import {
   deviceUpdateSchema,
   type InstructionsDocument,
   isSecretSetting,
+  wakeWordSetSchema,
 } from '@cortecho/shared';
 import { Hono } from 'hono';
 import { parseApiKey } from '../../esphome/noise.ts';
@@ -207,6 +208,39 @@ export function createDevicesRoutes(runtime: VoiceRuntime) {
         }
       })
 
+      // R1: the Echo's entity list and latest states (from memory, never SQLite).
+      .get('/devices/:id/entities', (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        return c.json(manager.entitiesDocument(id));
+      })
+
+      // One explicit reveal of a secret entity (the Sendspin pairing token).
+      // Never cached and never logged; everything else is 404.
+      .get('/devices/:id/entities/:key/secret', (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const key = entityKey(c.req.param('key'));
+        const value = manager.revealEntitySecret(id, key);
+        if (value === null) throw new AppError(404, 'NOT_FOUND', 'That entity has no secret to reveal.');
+        c.header('Cache-Control', 'no-store');
+        return c.json({ value });
+      })
+
+      // R2: the wake words the Echo offers and which ones listen now.
+      .get('/devices/:id/wake-word', (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        return c.json(manager.wakeWordDocument(id));
+      })
+
+      .put('/devices/:id/wake-word', validate('json', wakeWordSetSchema), async (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const { active } = c.req.valid('json');
+        return c.json(await manager.setWakeWord(id, active));
+      })
+
       .get('/devices/:id/settings', (c) => {
         const id = deviceId(c.req.param('id'));
         deviceOr404(id);
@@ -258,6 +292,12 @@ function deviceId(raw: string | undefined): number {
   const id = Number(raw);
   if (!Number.isInteger(id) || id <= 0) throw new AppError(404, 'NOT_FOUND', 'No such device.');
   return id;
+}
+
+function entityKey(raw: string | undefined): number {
+  const key = Number(raw);
+  if (!Number.isInteger(key) || key < 0) throw new AppError(404, 'NOT_FOUND', 'No such entity.');
+  return key;
 }
 
 function toAppError(error: unknown): unknown {

@@ -1,6 +1,7 @@
 # Home Assistant parity: Echo settings, wake word and voice control
 
-**Status:** requirement, not started. **Rule:** [AGENTS.md, Home Assistant
+**Status:** R1 and R2 implemented on `feat/home-assistant-parity` (M1 + M2);
+R3 onward is not started. **Rule:** [AGENTS.md, Home Assistant
 parity](../AGENTS.md#home-assistant-parity-the-goal-and-the-boundary).
 **Reference:** hassmic `src/hassmic/proto_esphome.c` at echo-dot-assist
 `2eebb42`. The code wins over this page; check it again before each milestone.
@@ -60,8 +61,8 @@ on the Echo.
 | Adopt and encrypt (SetKey) | ✅ | n/a |
 | Voice assistant, follow-ups, announcements | ✅ | n/a |
 | Time sync | ✅ | n/a |
-| Entity list and live states | ❌ | R1 |
-| Wake word and Wake word 2 selects | ❌ | **R2 (first)** |
+| Entity list and live states | ✅ | R1 |
+| Wake word and Wake word 2 selects | ✅ | **R2 (first)** |
 | Switches, numbers, selects, light | ❌ | R3 |
 | Media player controls | partly (announcements only) | R4 |
 | Buttons (identify, stop ringing, restart, factory reset) | ❌ | R5 |
@@ -283,8 +284,8 @@ Each milestone is one PR, testable with `FakeEcho`, with docs updated
 
 | M | Scope | Done when |
 |---|---|---|
-| M1 | R1 entity model + read-only "Echo settings" tab | The real Echo's entities and states appear in the UI after a deploy |
-| M2 | R2 wake word | The owner switches between "Computer" and "Alexa" from Cortecho, and the Echo wakes on the new word |
+| M1 | R1 entity model + read-only "Echo settings" tab | ✅ The Echo's entities and states appear in the UI (FakeEcho tests; deploy still to try) |
+| M2 | R2 wake word | ✅ The owner switches between "Computer" and "Alexa" from Cortecho (FakeEcho tests; deploy still to try) |
 | M3 | R3 + R4 + R5 (non-destructive buttons) | Mute, DND, volumes, equalizer, light work from the UI |
 | M4 | R5 restart/factory reset + R6 firmware | Confirm dialogs; install refused on plaintext links |
 | M5 | R7 voice control + Expose list | "Turn on do not disturb" works by voice on the speaking Echo |

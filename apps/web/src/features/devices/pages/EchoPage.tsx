@@ -12,6 +12,7 @@ import { devicesQueryOptions } from '../api/devices.queries.ts';
 import { ConnectionTab } from '../components/ConnectionTab.tsx';
 import { DeleteTab } from '../components/DeleteTab.tsx';
 import { EchoConnectorsTab } from '../components/EchoConnectorsTab.tsx';
+import { EchoSettingsTab } from '../components/EchoSettingsTab.tsx';
 import { OverviewTab } from '../components/OverviewTab.tsx';
 import { PromptTab } from '../components/PromptTab.tsx';
 import { TuningTab } from '../components/TuningTab.tsx';
@@ -106,6 +107,9 @@ export function EchoPage({ deviceId, tab }: { deviceId: number; tab: EchoTab }) 
 
         <TabsContent value="overview">
           <OverviewTab device={device} />
+        </TabsContent>
+        <TabsContent value="settings">
+          <EchoSettingsTab device={device} />
         </TabsContent>
         <TabsContent value="connection">
           <ConnectionTab device={device} />

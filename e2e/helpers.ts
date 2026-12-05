@@ -9,7 +9,7 @@ export const isMobile = (testInfo: TestInfo) => testInfo.project.name === 'mobil
  * one and two are discoverable, keyed has a key from the start, hidden is only
  * reachable by its address.
  */
-export { FAKE_ECHO_KEY, FAKE_ECHO_PORTS };
+export { FAKE_ECHO_CONTROL_PORT, FAKE_ECHO_KEY, FAKE_ECHO_PORTS };
 
 /**
  * Saves a screenshot to docs/screenshots/<project>-<name>.png.

@@ -16,6 +16,10 @@ ESPHome assist satellite.
 | # | Direction | Message | Notes |
 |---|---|---|---|
 | 0 | app → Echo | Noise handshake (NNpsk0, the API key), `HelloRequest`, `ConnectRequest`, `DeviceInfoRequest`, `SubscribeVoiceAssistantRequest{subscribe, API_AUDIO}` | After every (re)connect. hassmic logs `voice assistant: subscribed` |
+| 0a | app → Echo | `ListEntitiesRequest` | After the voice-assistant subscription, every connect. Read only |
+| 0b | Echo → app | `ListEntities*Response` × n, `ListEntitiesDoneResponse` | Binary sensor, sensor, text sensor, switch, number, select, button, light, media player, update, event, services. Unknown types are ignored at debug |
+| 0c | app → Echo | `SubscribeStatesRequest` | Only after `ListEntitiesDoneResponse`; every later state change arrives unsolicited |
+| 0d | app → Echo | `VoiceAssistantConfigurationRequest` → `VoiceAssistantConfigurationResponse` | Every connect: available wake words, active ids, max active |
 | – | app → Echo | `PingRequest` every 10 s | Nothing from the Echo for 25 s → reconnect (1 s doubling to 30 s) |
 | – | Echo → app | `GetTimeRequest` | After our first ping once hassmic has started, then every 6 h. We answer `GetTimeResponse{epoch, POSIX TZ rule}`. **Only over the keyed link** does hassmic set its clock and zone from it |
 | 1 | Echo → app | `VoiceAssistantRequest{start, wake_word_phrase}` | Wake word, action button, or a follow-up |
@@ -29,6 +33,43 @@ ESPHome assist satellite.
 | 8 | Echo → app | `GET <url>` | A WAV (24 kHz) that streams while speech is still generated |
 | 9 | Echo → app | `VoiceAssistantAnnounceFinished` | hassmic plays replies like announcements: playback is over, the turn ends |
 | 10 | Echo → app | `VoiceAssistantRequest{start}` again | Only after `continue_conversation=1`: the wake sound plays, then it listens without the wake word |
+
+## Echo entities and settings (R1)
+
+hassmic lists the Echo's own entities on every connect. Cortecho keeps the
+list and its latest states in memory per Echo (never in SQLite) and exposes
+them read-only at `/api/devices/:id/entities`. `ListEntities*Response` carries
+`object_id`, key, name, icon, entity category (none/config/diagnostic), device
+class, and the type-specific metadata (unit and min/max/step for numbers,
+options for selects, effects/colour modes for the light, event types, service
+arguments). State messages use the standard ESPHome layouts; `missing_state`
+becomes `null`.
+
+The `sendspin_pairing_token` text sensor is a secret: the list carries
+`secret: true` with `state: null`, and only an explicit
+`GET /api/devices/:id/entities/:key/secret` returns its value (never cached,
+never logged).
+
+The Echo is still the only writer. M3 adds the command messages (`Switch`,
+`Number`, `Select`, `Light`, `Button`, `MediaPlayer`, `Update`,
+`ExecuteService`); this milestone only reads and renders.
+
+## Wake word (R2)
+
+`SubscribeVoiceAssistantRequest` is followed by
+`VoiceAssistantConfigurationRequest` (121). The response (122) has the
+available wake words (`id`, `wake_word`, `trained_languages`), the active ids
+in listening order, and `max_active_wake_words` (hassmic caps it at 2). The
+Echo page shows "Wake word" and, when the max is above 1, "Wake word 2" with
+"No wake word" first.
+
+A choice sends `VoiceAssistantSetConfiguration` (123) with the active ids,
+first first, then requests 121 again and shows what the Echo reports. The
+list is never empty: hassmic ignores an empty one. "No wake word" in the
+second select sends only the first id. hassmic saves the choice itself and
+switches without a restart. An empty available list (engine set to Home
+Assistant, or no models) disables the controls and links to the Echo's
+`web_ui_address`.
 
 ## Rules that keep the Echo from hanging
 

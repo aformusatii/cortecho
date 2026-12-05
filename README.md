@@ -81,6 +81,9 @@ is done once.
   them (a doorbell, a finished backup, a reminder).
 - **Several Echos**, each with its own prompt, memory and room-dependent
   settings.
+- **The Echo's own settings, live**: every entity hassmic lists (sound,
+  lights, timers, Bluetooth, Drop In, system) with the state it reports, and
+  the wake word (and wake word 2) switched from the Echo page.
 - **A web UI**: live connection state, turn history and timings, all settings
   (no restart), per-Echo tunings.
 - **A fake Echo** for development: the whole voice loop with no hardware.
@@ -273,8 +276,10 @@ subscription.
 **Can it control my smart home?** Yes, through the HTTP tool, scripts, or the
 Home Assistant REST tool. Destructive actions need an explicit allow-list.
 
-**Can I change the wake word?** Yes, on the Echo, with Amazon's models. See
-[Echo setup](docs/echo-setup.md#wake-word).
+**Can I change the wake word?** Yes: pick another installed model on the
+Echo's page in Cortecho, where hassmic runs a local wake engine. The Echo's
+own settings page still owns the engine choice and model downloads, as it
+does for Home Assistant. See [Echo setup](docs/echo-setup.md#wake-word).
 
 **Can I go back to Alexa?** Yes: undo the echo-dot-assist installation and
 re-register the device with Amazon. Cortecho changes nothing on the Echo.

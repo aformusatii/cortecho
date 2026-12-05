@@ -18,9 +18,41 @@ export const MSG = {
   DEVICE_INFO_REQUEST: 9,
   DEVICE_INFO_RESPONSE: 10,
   LIST_ENTITIES_REQUEST: 11,
+  LIST_BINARY_SENSOR: 12,
+  LIST_LIGHT: 15,
+  LIST_SENSOR: 16,
+  LIST_SWITCH: 17,
+  LIST_TEXT_SENSOR: 18,
   LIST_ENTITIES_DONE: 19,
   SUBSCRIBE_STATES: 20,
+  BINARY_SENSOR_STATE: 21,
+  LIGHT_STATE: 24,
+  SENSOR_STATE: 25,
+  SWITCH_STATE: 26,
+  TEXT_SENSOR_STATE: 27,
+  LIGHT_COMMAND: 32,
+  SWITCH_COMMAND: 33,
   GET_TIME_REQUEST: 36,
+  SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST: 34,
+  HOMEASSISTANT_ACTION_REQUEST: 35,
+  LIST_SERVICE: 41,
+  EXECUTE_SERVICE: 42,
+  LIST_NUMBER: 49,
+  NUMBER_STATE: 50,
+  NUMBER_COMMAND: 51,
+  LIST_SELECT: 52,
+  SELECT_STATE: 53,
+  SELECT_COMMAND: 54,
+  LIST_BUTTON: 61,
+  BUTTON_COMMAND: 62,
+  LIST_MEDIA_PLAYER: 63,
+  MEDIA_PLAYER_STATE: 64,
+  MEDIA_PLAYER_COMMAND: 65,
+  LIST_EVENT: 107,
+  EVENT: 108,
+  LIST_UPDATE: 116,
+  UPDATE_STATE: 117,
+  UPDATE_COMMAND: 118,
   GET_TIME_RESPONSE: 37,
   SUBSCRIBE_VOICE_ASSISTANT_REQUEST: 89,
   VOICE_ASSISTANT_REQUEST: 90,
@@ -29,6 +61,9 @@ export const MSG = {
   VOICE_ASSISTANT_AUDIO: 106,
   VOICE_ASSISTANT_ANNOUNCE_REQUEST: 119,
   VOICE_ASSISTANT_ANNOUNCE_FINISHED: 120,
+  VOICE_ASSISTANT_CONFIGURATION_REQUEST: 121,
+  VOICE_ASSISTANT_CONFIGURATION_RESPONSE: 122,
+  VOICE_ASSISTANT_SET_CONFIGURATION: 123,
   NOISE_ENCRYPTION_SET_KEY_REQUEST: 124,
   NOISE_ENCRYPTION_SET_KEY_RESPONSE: 125,
 } as const;
@@ -197,6 +232,41 @@ export function decodeVoiceAssistantRequest(data: Buffer): VoiceAssistantRequest
   return { start: m.bool(1), conversationId: m.string(2), flags: m.uint(3), wakeWordPhrase: m.string(5) };
 }
 
+export type WakeWordInfo = { id: string; wakeWord: string; languages: string[] };
+
+export type VoiceAssistantConfiguration = {
+  available: WakeWordInfo[];
+  active: string[];
+  maxActive: number;
+};
+
+export function decodeVoiceAssistantConfiguration(data: Buffer): VoiceAssistantConfiguration {
+  const m = new ProtoMessage(data);
+  return {
+    available: m.repeated(1).map((item) => {
+      const word = new ProtoMessage(item);
+      return {
+        id: word.string(1),
+        wakeWord: word.string(2),
+        languages: word.repeated(3).map((language) => language.toString('utf8')),
+      };
+    }),
+    active: m.repeated(2).map((id) => id.toString('utf8')),
+    maxActive: m.uint(3),
+  };
+}
+
+/** VoiceAssistantSetConfiguration: repeated active id field 1, first first. Never empty. */
+export function encodeVoiceAssistantSetConfiguration(active: string[]): Buffer {
+  const w = new ProtoWriter();
+  for (const id of active) w.string(1, id);
+  return w.finish();
+}
+
+export function decodeVoiceAssistantSetConfiguration(data: Buffer): string[] {
+  return new ProtoMessage(data).repeated(1).map((id) => id.toString('utf8'));
+}
+
 export type VoiceAssistantAudio = { data: Buffer; end: boolean };
 
 export function decodeVoiceAssistantAudio(data: Buffer): VoiceAssistantAudio {
@@ -234,6 +304,18 @@ export function encodeDeviceInfo(info: Partial<DeviceInfo>): Buffer {
     .bool(19, info.apiEncryptionSupported ?? false);
   if (info.buildTime) w.string(5, info.buildTime);
   if (info.provisionable) w.bool(26, true);
+  return w.finish();
+}
+
+export function encodeVoiceAssistantConfiguration(config: VoiceAssistantConfiguration): Buffer {
+  const w = new ProtoWriter();
+  for (const word of config.available) {
+    const item = new ProtoWriter().string(1, word.id).string(2, word.wakeWord);
+    for (const language of word.languages) item.string(3, language);
+    w.message(1, item.finish());
+  }
+  for (const id of config.active) w.string(2, id);
+  w.uint(3, config.maxActive);
   return w.finish();
 }
 

@@ -1,0 +1,566 @@
+import type { EchoEntity, EchoEntityCategory, EchoLightState, EchoMediaPlayerState } from '@cortecho/shared';
+import {
+  type EntityCommand,
+  encodeEntityListMessage,
+  encodeEntityStateMessage,
+  type ServiceArg,
+} from './entity-messages.ts';
+
+/** hassmic's KEY_* enum (proto_esphome.c line 124): realistic keys for the simulator. */
+export const HASSMIC_KEY = {
+  MUTE: 5,
+  WAKE_SOUND: 6,
+  SENDSPIN_TOKEN: 7,
+  BT_PAIRING: 10,
+  DND: 12,
+  EQ_BASS: 13,
+  EQ_MID: 14,
+  EQ_TREBLE: 15,
+  ARB_PEERS: 18,
+  ARB_SERVICE: 19,
+  LUX: 23,
+  LED_AUTO: 24,
+  LED_BRIGHTNESS: 25,
+  SOUND: 27,
+  BT_OUT_SEARCH: 28,
+  BT_OUT: 29,
+  BT_OUT_STATUS: 30,
+  BT_OUT_DELAY: 31,
+  WIFI_MOTION: 33,
+  WIFI_MOTION_SENS: 34,
+  UPDATE: 36,
+  WHISPERED: 37,
+  WEB_URL: 39,
+  IDENTIFY: 40,
+  RESET: 41,
+  TIMER_RINGING: 42,
+  TIMER_NAMES: 43,
+  DROPIN_SERVICE: 44,
+  DROPIN_STATE: 45,
+  DROPIN_PEER: 46,
+  DROPIN_END: 47,
+  RESTART: 48,
+  DROPIN_RESULT: 49,
+  TIMER_STOP: 50,
+  BUTTON: 51,
+  LIGHT: 52,
+  ASSIST_VOLUME: 53,
+  SOUNDS_VOLUME: 54,
+  TIMER_VOLUME: 55,
+  CALL_VOLUME: 56,
+  WAKE: 57,
+  RING_FILL: 58,
+  RING_ROTATION: 59,
+  RING_LEDS: 60,
+  LAST_HEARD: 61,
+  LAST_REPLY: 62,
+  NEXT_TIMER: 63,
+  NEXT_TIMER_NAME: 64,
+  NEXT_TIMER_LENGTH: 65,
+  SCR_AUTO: 66,
+  SCR_LEVEL: 67,
+  SCR_ADJUST: 68,
+} as const;
+
+type Entity<T extends EchoEntity['type']> = Extract<EchoEntity, { type: T }>;
+
+type CommonOptions = {
+  icon?: string;
+  category?: EchoEntityCategory;
+  deviceClass?: string;
+  disabled?: boolean;
+};
+
+function common(key: number, objectId: string, name: string, options: CommonOptions = {}) {
+  return {
+    key,
+    objectId,
+    name,
+    icon: options.icon ?? null,
+    entityCategory: options.category ?? 'none',
+    deviceClass: options.deviceClass ?? null,
+    disabledByDefault: options.disabled ?? false,
+    secret: false,
+  };
+}
+
+function binary(
+  key: number,
+  objectId: string,
+  name: string,
+  state: boolean | null,
+  options: CommonOptions = {},
+): Entity<'binary_sensor'> {
+  return { ...common(key, objectId, name, options), type: 'binary_sensor', state };
+}
+
+function sensor(
+  key: number,
+  objectId: string,
+  name: string,
+  unit: string | null,
+  state: number | null,
+  options: CommonOptions = {},
+): Entity<'sensor'> {
+  return { ...common(key, objectId, name, options), type: 'sensor', unit, state };
+}
+
+function text(
+  key: number,
+  objectId: string,
+  name: string,
+  state: string | null,
+  options: CommonOptions = {},
+): Entity<'text_sensor'> {
+  return { ...common(key, objectId, name, options), type: 'text_sensor', state };
+}
+
+function switchEntity(
+  key: number,
+  objectId: string,
+  name: string,
+  state: boolean,
+  options: CommonOptions = {},
+): Entity<'switch'> {
+  return { ...common(key, objectId, name, options), type: 'switch', state };
+}
+
+function number(
+  key: number,
+  objectId: string,
+  name: string,
+  unit: string,
+  min: number,
+  max: number,
+  step: number,
+  state: number,
+  options: CommonOptions = {},
+): Entity<'number'> {
+  return {
+    ...common(key, objectId, name, options),
+    type: 'number',
+    unit,
+    min,
+    max,
+    step,
+    mode: 2,
+    state,
+  };
+}
+
+function button(key: number, objectId: string, name: string, options: CommonOptions = {}): Entity<'button'> {
+  return { ...common(key, objectId, name, options), type: 'button' };
+}
+
+function event(
+  key: number,
+  objectId: string,
+  name: string,
+  eventTypes: string[],
+  options: CommonOptions = {},
+): Entity<'event'> {
+  return { ...common(key, objectId, name, options), type: 'event', eventTypes, state: null };
+}
+
+function service(key: number, objectId: string, args: string[], description: string): Entity<'service'> {
+  return {
+    ...common(key, objectId, objectId),
+    type: 'service',
+    args: args.map((name) => ({ name, type: 3 })),
+    description,
+  };
+}
+
+/**
+ * The entities hassmic lists with every feature on, and their states. This is
+ * the simulator's Echo: the app must never special-case these names.
+ */
+export class FakeEntities {
+  private readonly entities = new Map<number, EchoEntity>();
+  /** Service calls the app sent (for tests). */
+  readonly serviceCalls: { key: number; args: ServiceArg[] }[] = [];
+  /** Buttons pressed (for tests). */
+  readonly buttonPresses: number[] = [];
+
+  constructor() {
+    for (const entity of catalogue()) this.entities.set(entity.key, entity);
+  }
+
+  /** Put every state back, for the e2e control server between scenarios. */
+  reset(): void {
+    this.entities.clear();
+    for (const entity of catalogue()) this.entities.set(entity.key, entity);
+    this.serviceCalls.length = 0;
+    this.buttonPresses.length = 0;
+  }
+
+  get(key: number): EchoEntity | null {
+    return this.entities.get(key) ?? null;
+  }
+
+  findByObjectId(objectId: string): EchoEntity | null {
+    for (const entity of this.entities.values()) {
+      if (entity.objectId === objectId) return entity;
+    }
+    return null;
+  }
+
+  list(): EchoEntity[] {
+    return [...this.entities.values()];
+  }
+
+  listMessages(): { type: number; payload: Buffer }[] {
+    return this.list().map((entity) => encodeEntityListMessage(entity));
+  }
+
+  stateMessages(entities: EchoEntity[] = this.list()): { type: number; payload: Buffer }[] {
+    return entities
+      .map((entity) => encodeEntityStateMessage(entity))
+      .filter((message): message is { type: number; payload: Buffer } => message !== null);
+  }
+
+  /** Apply one command like hassmic would, returning the entities whose state changed. */
+  applyCommand(command: EntityCommand): EchoEntity[] {
+    const entity = this.entities.get(command.key);
+    if (!entity) return [];
+    switch (command.type) {
+      case 'switch':
+        if (entity.type !== 'switch') return [];
+        entity.state = command.state;
+        return [entity];
+      case 'number':
+        if (entity.type !== 'number') return [];
+        entity.state = command.value;
+        return [entity];
+      case 'select':
+        if (entity.type !== 'select') return [];
+        entity.state = command.option;
+        return [entity];
+      case 'button':
+        this.buttonPresses.push(command.key);
+        return [];
+      case 'light': {
+        if (entity.type !== 'light') return [];
+        const current = entity.state ?? defaultLight();
+        entity.state = {
+          ...current,
+          ...(command.state === undefined ? {} : { on: command.state }),
+          ...(command.brightness === undefined ? {} : { brightness: command.brightness }),
+          ...(command.rgb ? { red: command.rgb.r, green: command.rgb.g, blue: command.rgb.b } : {}),
+          ...(command.colorBrightness === undefined ? {} : { colorBrightness: command.colorBrightness }),
+          ...(command.effect === undefined ? {} : { effect: command.effect }),
+        };
+        return [entity];
+      }
+      case 'media_player': {
+        if (entity.type !== 'media_player') return [];
+        const current = entity.state ?? defaultMedia();
+        entity.state = {
+          ...current,
+          ...(command.command === 'stop' ? { state: 1 } : {}),
+          ...(command.command === 'mute' ? { muted: true } : {}),
+          ...(command.command === 'unmute' ? { muted: false } : {}),
+          ...(command.volume === undefined ? {} : { volume: command.volume }),
+          // Playing a URL (announcements/play_media) reports "playing" until stopped.
+          ...(command.mediaUrl === undefined ? {} : { state: 2 }),
+        };
+        return [entity];
+      }
+      case 'update': {
+        if (entity.type !== 'update') return [];
+        const current = entity.state;
+        if (!current) return [];
+        entity.state =
+          command.action === 'install'
+            ? { ...current, inProgress: true, hasProgress: true, progress: 0 }
+            : { ...current, inProgress: false };
+        return [entity];
+      }
+      case 'service':
+        this.serviceCalls.push({ key: command.key, args: command.args });
+        return [];
+    }
+  }
+
+  /** The e2e control server's knob, so a test can prove live state polling. */
+  setByObjectId(objectId: string, state: boolean | number | string): EchoEntity | null {
+    const entity = this.findByObjectId(objectId);
+    if (!entity) return null;
+    switch (entity.type) {
+      case 'switch':
+      case 'binary_sensor':
+        if (typeof state === 'boolean') entity.state = state;
+        break;
+      case 'sensor':
+      case 'number':
+        if (typeof state === 'number') entity.state = state;
+        break;
+      case 'text_sensor':
+      case 'select':
+        if (typeof state === 'string') entity.state = state;
+        break;
+      case 'event':
+        if (typeof state === 'string') entity.state = state;
+        break;
+      default:
+        return null;
+    }
+    return entity;
+  }
+}
+
+function defaultLight(): EchoLightState {
+  return {
+    on: true,
+    brightness: 0.8,
+    colorMode: 35,
+    colorBrightness: 1,
+    red: 1,
+    green: 0.6,
+    blue: 0.2,
+    effect: 'Solid',
+  };
+}
+
+function defaultMedia(): EchoMediaPlayerState {
+  return { state: 1, volume: 0.4, muted: false };
+}
+
+function catalogue(): EchoEntity[] {
+  return [
+    {
+      ...common(1, 'media_player', 'Media Player'),
+      type: 'media_player',
+      state: defaultMedia(),
+    },
+    number(HASSMIC_KEY.EQ_BASS, 'equalizer_bass', 'Equalizer bass', 'dB', -6, 6, 1, 0, {
+      icon: 'mdi:tune-vertical',
+    }),
+    number(HASSMIC_KEY.EQ_MID, 'equalizer_mid', 'Equalizer mid', 'dB', -6, 6, 1, 0, {
+      icon: 'mdi:tune-vertical',
+    }),
+    number(HASSMIC_KEY.EQ_TREBLE, 'equalizer_treble', 'Equalizer treble', 'dB', -6, 6, 1, 0, {
+      icon: 'mdi:tune-vertical',
+    }),
+    switchEntity(HASSMIC_KEY.MUTE, 'mute', 'Mute', false, { icon: 'mdi:microphone-off' }),
+    switchEntity(HASSMIC_KEY.DND, 'do_not_disturb', 'Do not disturb', false, {
+      icon: 'mdi:minus-circle',
+    }),
+    text(
+      HASSMIC_KEY.SENDSPIN_TOKEN,
+      'sendspin_pairing_token',
+      'Sendspin pairing token',
+      'fake-pairing-token-123',
+      {
+        icon: 'mdi:key-link',
+        category: 'diagnostic',
+        disabled: true,
+      },
+    ),
+    switchEntity(HASSMIC_KEY.WAKE_SOUND, 'wake_sound', 'Wake sound', true, {
+      icon: 'mdi:bell-ring',
+      category: 'config',
+    }),
+    event(HASSMIC_KEY.SOUND, 'sound', 'Sound', ['speech', 'alarm', 'dog'], {
+      icon: 'mdi:waveform',
+    }),
+    event(HASSMIC_KEY.BUTTON, 'button', 'Button', ['single', 'double', 'long'], {
+      icon: 'mdi:gesture-tap-button',
+      deviceClass: 'button',
+    }),
+    event(HASSMIC_KEY.WAKE, 'wake_word', 'Wake word', ['computer', 'alexa'], {
+      icon: 'mdi:account-voice',
+    }),
+    switchEntity(HASSMIC_KEY.BT_PAIRING, 'bluetooth_pairing', 'Bluetooth pairing', false, {
+      icon: 'mdi:bluetooth-connect',
+    }),
+    switchEntity(HASSMIC_KEY.BT_OUT_SEARCH, 'bluetooth_speaker_search', 'Bluetooth speaker search', false, {
+      icon: 'mdi:speaker-wireless',
+    }),
+    switchEntity(HASSMIC_KEY.BT_OUT, 'play_on_bluetooth_speaker', 'Play on Bluetooth speaker', false, {
+      icon: 'mdi:speaker-bluetooth',
+    }),
+    text(HASSMIC_KEY.BT_OUT_STATUS, 'bluetooth_speaker', 'Bluetooth speaker', 'No speaker', {
+      icon: 'mdi:speaker',
+    }),
+    number(
+      HASSMIC_KEY.BT_OUT_DELAY,
+      'bluetooth_speaker_delay',
+      'Bluetooth speaker delay',
+      'ms',
+      0,
+      1000,
+      10,
+      0,
+      {
+        icon: 'mdi:timer-sand',
+        category: 'config',
+      },
+    ),
+    service(HASSMIC_KEY.ARB_SERVICE, 'arbitration_key', ['network', 'key'], 'Used by other Echos'),
+    sensor(HASSMIC_KEY.ARB_PEERS, 'arbitration_peers', 'Arbitration peers', null, 2, {
+      icon: 'mdi:access-point-network',
+      category: 'diagnostic',
+    }),
+    binary(HASSMIC_KEY.WHISPERED, 'last_request_whispered', 'Last request whispered', null, {
+      icon: 'mdi:account-voice',
+    }),
+    text(HASSMIC_KEY.LAST_HEARD, 'last_heard', 'Last heard', '', { icon: 'mdi:account-voice' }),
+    text(HASSMIC_KEY.LAST_REPLY, 'last_reply', 'Last reply', '', {
+      icon: 'mdi:message-reply-text',
+    }),
+    binary(HASSMIC_KEY.WIFI_MOTION, 'wifi_motion', 'Wi-Fi motion (experimental)', false, {
+      icon: 'motion',
+    }),
+    number(
+      HASSMIC_KEY.WIFI_MOTION_SENS,
+      'wifi_motion_sensitivity',
+      'Wi-Fi motion sensitivity (experimental)',
+      '',
+      0,
+      100,
+      1,
+      50,
+      { icon: 'mdi:tune', category: 'config' },
+    ),
+    binary(HASSMIC_KEY.TIMER_RINGING, 'timer_ringing', 'Timer ringing', false, {
+      icon: 'mdi:timer-alert',
+      category: 'diagnostic',
+    }),
+    text(HASSMIC_KEY.TIMER_NAMES, 'ringing_timers', 'Ringing timers', '', {
+      icon: 'mdi:timer-outline',
+      category: 'diagnostic',
+    }),
+    text(HASSMIC_KEY.NEXT_TIMER_NAME, 'next_timer_name', 'Next timer name', '', {
+      icon: 'mdi:timer-outline',
+      category: 'diagnostic',
+    }),
+    sensor(HASSMIC_KEY.NEXT_TIMER_LENGTH, 'next_timer_length', 'Next timer length', 's', null, {
+      icon: 'mdi:timer-cog-outline',
+      category: 'diagnostic',
+      deviceClass: 'duration',
+    }),
+    text(HASSMIC_KEY.NEXT_TIMER, 'next_timer', 'Next timer', '', {
+      icon: 'mdi:timer-sand',
+      category: 'diagnostic',
+      deviceClass: 'timestamp',
+    }),
+    button(HASSMIC_KEY.TIMER_STOP, 'stop_ringing', 'Stop ringing', {
+      icon: 'mdi:timer-off-outline',
+    }),
+    service(HASSMIC_KEY.DROPIN_SERVICE, 'drop_in', ['target'], 'Drop in on another Echo'),
+    text(HASSMIC_KEY.DROPIN_PEER, 'drop_in_with', 'Drop In with', '', {
+      icon: 'mdi:account-voice',
+    }),
+    text(HASSMIC_KEY.DROPIN_STATE, 'drop_in', 'Drop In', 'idle', {
+      icon: 'mdi:phone-in-talk',
+    }),
+    button(HASSMIC_KEY.DROPIN_END, 'end_drop_in', 'End Drop In', {
+      icon: 'mdi:phone-hangup',
+    }),
+    event(
+      HASSMIC_KEY.DROPIN_RESULT,
+      'drop_in_result',
+      'Drop In result',
+      ['connected', 'refused', 'no_answer'],
+      { icon: 'mdi:phone-check' },
+    ),
+    text(HASSMIC_KEY.WEB_URL, 'web_ui_address', 'Web UI address', 'http://127.0.0.1:28931', {
+      icon: 'mdi:web',
+      category: 'diagnostic',
+    }),
+    {
+      ...common(HASSMIC_KEY.UPDATE, 'firmware', 'Firmware', {
+        category: 'config',
+        deviceClass: 'firmware',
+      }),
+      type: 'update',
+      state: {
+        inProgress: false,
+        hasProgress: false,
+        progress: 0,
+        currentVersion: '2026.11.08',
+        latestVersion: '2026.11.08',
+        title: 'hassmic',
+        releaseSummary: 'Up to date',
+        releaseUrl: '',
+      },
+    },
+    button(HASSMIC_KEY.IDENTIFY, 'identify', 'Identify', {
+      category: 'diagnostic',
+      deviceClass: 'identify',
+    }),
+    button(HASSMIC_KEY.RESET, 'factory_reset', 'Factory reset', {
+      category: 'config',
+      deviceClass: 'restart',
+      icon: 'mdi:restart-alert',
+    }),
+    button(HASSMIC_KEY.RESTART, 'restart', 'Restart', {
+      category: 'config',
+      deviceClass: 'restart',
+    }),
+    {
+      ...common(HASSMIC_KEY.LIGHT, 'light_ring', 'Light ring', { icon: 'mdi:circle-slice-8' }),
+      type: 'light',
+      colorModes: [35],
+      effects: ['Solid', 'Rainbow'],
+      state: defaultLight(),
+    },
+    number(HASSMIC_KEY.RING_FILL, 'light_ring_fill', 'Light ring fill', '%', 0, 100, 1, 0, {
+      icon: 'mdi:circle-slice-5',
+      category: 'config',
+    }),
+    number(HASSMIC_KEY.RING_ROTATION, 'light_ring_rotation', 'Light ring rotation', 'LEDs', 0, 11, 1, 0, {
+      icon: 'mdi:rotate-right',
+      category: 'config',
+    }),
+    service(
+      HASSMIC_KEY.RING_LEDS,
+      'light_ring_leds',
+      ['colors'],
+      'The light ring LED by LED: "#rrggbb" each',
+    ),
+    sensor(HASSMIC_KEY.LUX, 'illuminance', 'Illuminance', 'lx', 120, {
+      deviceClass: 'illuminance',
+    }),
+    switchEntity(HASSMIC_KEY.LED_AUTO, 'led_auto_brightness', 'LED auto brightness', true, {
+      icon: 'mdi:brightness-auto',
+      category: 'config',
+    }),
+    number(HASSMIC_KEY.LED_BRIGHTNESS, 'led_brightness', 'LED brightness', '%', 0, 100, 1, 50, {
+      icon: 'mdi:brightness-6',
+      category: 'config',
+    }),
+    switchEntity(HASSMIC_KEY.SCR_AUTO, 'adaptive_brightness', 'Adaptive brightness', true, {
+      icon: 'mdi:brightness-auto',
+      category: 'config',
+    }),
+    number(HASSMIC_KEY.SCR_LEVEL, 'screen_brightness', 'Screen brightness', '%', 1, 100, 1, 70, {
+      icon: 'mdi:brightness-6',
+      category: 'config',
+    }),
+    number(
+      HASSMIC_KEY.SCR_ADJUST,
+      'adaptive_brightness_adjustment',
+      'Adaptive brightness adjustment',
+      '',
+      -100,
+      100,
+      1,
+      0,
+      { icon: 'mdi:brightness-percent', category: 'config' },
+    ),
+    number(HASSMIC_KEY.ASSIST_VOLUME, 'assistant_volume', 'Assistant volume', '%', 0, 100, 1, 60, {
+      icon: 'mdi:account-voice',
+    }),
+    number(HASSMIC_KEY.SOUNDS_VOLUME, 'sounds_volume', 'Sounds volume', '%', 0, 100, 1, 80, {
+      icon: 'mdi:bell-ring-outline',
+    }),
+    number(HASSMIC_KEY.TIMER_VOLUME, 'timer_volume', 'Timer volume', '%', 0, 100, 1, 70, {
+      icon: 'mdi:timer-outline',
+    }),
+    number(HASSMIC_KEY.CALL_VOLUME, 'call_volume', 'Call volume', '%', 0, 100, 1, 50, {
+      icon: 'mdi:phone-in-talk',
+    }),
+  ];
+}

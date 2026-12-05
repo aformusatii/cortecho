@@ -2,7 +2,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, devices } from '@playwright/test';
 
-const PORT = 3200;
+// Other projects in this workspace also default to 3200; E2E_PORT lets a local
+// run step aside without changing the CI/default port.
+const PORT = Number(process.env.E2E_PORT ?? 3200);
 // Traces and other test output land in the repo root, never next to this file.
 // `npm run test:e2e` runs each project in its own invocation (see the scripts
 // in package.json) and sets E2E_OUTPUT_DIR per project, so a later project

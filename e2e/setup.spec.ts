@@ -18,6 +18,8 @@ import {
 const WRONG_KEY = Buffer.alloc(32, 3).toString('base64');
 const DISCOVERED_TWO = 'Echo Dot 2 000002';
 
+const BASE_URL = `http://127.0.0.1:${process.env.E2E_PORT ?? 3200}`;
+
 test.describe('Setup', () => {
   test.beforeEach(async ({ request }) => {
     await cleanSetupState(request);
@@ -148,7 +150,7 @@ test.describe('Setup', () => {
     await expect(page.getByRole('heading', { name: 'Your Echo cannot reach Cortecho' })).toBeVisible({
       timeout: 20_000,
     });
-    await page.getByLabel('Address', { exact: true }).fill('http://127.0.0.1:3200');
+    await page.getByLabel('Address', { exact: true }).fill(BASE_URL);
     await page.getByRole('button', { name: 'Save and play again' }).click();
 
     await expect(page.getByText('Did you hear it?')).toBeVisible({ timeout: 20_000 });
@@ -160,7 +162,7 @@ test.describe('Setup', () => {
     await page.getByRole('button', { name: 'Done' }).click();
 
     const settings = await readSettings(request);
-    expect(settings.effective['network.replyBaseUrl']).toBe('http://127.0.0.1:3200');
+    expect(settings.effective['network.replyBaseUrl']).toBe(BASE_URL);
   });
 
   test('adds an Echo by address when nothing was found', async ({ page, request }) => {
@@ -193,12 +195,12 @@ test.describe('Setup', () => {
 
   test('plays a test sound from Settings → Network', async ({ page, request }) => {
     await createDevice(request, { name: 'Kitchen', port: FAKE_ECHO_PORTS.one });
-    await patchSetting(request, 'network.replyBaseUrl', 'http://127.0.0.1:3200');
+    await patchSetting(request, 'network.replyBaseUrl', BASE_URL);
 
     await page.goto('/settings');
     await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
     await openSettingsSection(page, 'network');
-    await expect(page.getByLabel('Reply address', { exact: true })).toHaveValue('http://127.0.0.1:3200');
+    await expect(page.getByLabel('Reply address', { exact: true })).toHaveValue(BASE_URL);
     await page.getByRole('button', { name: 'Play a test sound' }).click();
     await expect(page.getByText('Downloaded and played.')).toBeVisible({ timeout: 15_000 });
   });

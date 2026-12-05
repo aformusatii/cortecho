@@ -45,11 +45,28 @@ export class ProtoWriter {
     return this.bytes(field, Buffer.from(value, 'utf8'));
   }
 
+  /**
+   * A string written even when empty. proto3 omits zero values, but a service
+   * string array uses "" for a dark LED, and dropping it would shift colours.
+   */
+  stringAlways(field: number, value: string): this {
+    const bytes = Buffer.from(value, 'utf8');
+    this.key(field, WIRE_LEN);
+    this.parts.push(encodeVarint(bytes.length), bytes);
+    return this;
+  }
+
   /** A nested message, written even when it is empty (it is "present"). */
   message(field: number, value: Buffer): this {
     this.key(field, WIRE_LEN);
     this.parts.push(encodeVarint(value.length), value);
     return this;
+  }
+
+  /** sint32: zigzag (proto_esphome.c `pb_sint`). */
+  sint(field: number, value: number): this {
+    const zigzag = ((value << 1) ^ (value >> 31)) >>> 0;
+    return this.uint(field, zigzag);
   }
 
   fixed32(field: number, value: number): this {
@@ -105,6 +122,12 @@ export class ProtoMessage {
     return this.uint(field) !== 0;
   }
 
+  /** sint32: zigzag (proto_esphome.c `pb_sint`). */
+  sint(field: number): number {
+    const value = this.uint(field);
+    return (value >>> 1) ^ -(value & 1);
+  }
+
   bytes(field: number): Buffer {
     const f = this.last(field);
     return f?.wire === WIRE_LEN ? f.value : Buffer.alloc(0);
@@ -131,6 +154,13 @@ export class ProtoMessage {
   /** Every value of a repeated length-delimited field (strings, nested messages). */
   repeated(field: number): Buffer[] {
     return this.fields.filter((f) => f.field === field && f.wire === WIRE_LEN).map((f) => f.value as Buffer);
+  }
+
+  /** Every varint value of a repeated enum/uint field (hassmic writes them individually). */
+  repeatedUint(field: number): number[] {
+    return this.fields
+      .filter((f) => f.field === field && f.wire === WIRE_VARINT)
+      .map((f) => f.value as number);
   }
 }
 

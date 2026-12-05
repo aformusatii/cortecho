@@ -71,6 +71,10 @@ A `DiscoveredEcho` has `mac`, `host`, `port`, `nodeName`, `friendlyName`,
 | `POST` | `/api/devices/:id/conversation/reset` | Drops that Echo's conversation memory (and any pending confirm). 204; idempotent; 404 for an unknown device |
 | `POST` | `/api/devices/:id/accept-device` | Stores the node name the Echo now reports after `unexpected-device` |
 | `POST` | `/api/devices/:id/test-sound` | Plays the bundled chime through the reply-audio path (no OpenAI call) and waits up to 8 s: `{downloaded, finished, url}`. 409 while the Echo is in a turn or not connected |
+| `GET` | `/api/devices/:id/entities` | `{connected, listed, updatedAt, entities}`: the Echo's entity list with latest states. Secrets are masked (`secret: true`, `state: null`); offline returns `connected:false` with an empty list |
+| `GET` | `/api/devices/:id/entities/:key/secret` | One explicit reveal of a secret entity (the Sendspin pairing token): `{value}`, `Cache-Control: no-store`, 404 for anything else |
+| `GET` | `/api/devices/:id/wake-word` | `{available, active, maxActive, connected, loaded, webUiAddress}` from the Echo's configuration response |
+| `PUT` | `/api/devices/:id/wake-word` | `{active: string[]}` (1-2 ids, never empty); sends 123, re-requests the configuration, returns what the Echo reports. 400 for an empty/unknown/too-many list, 409 when offline or unconfirmed |
 | `GET` | `/api/devices/:id/settings` | `{version, overrides, effective}` |
 | `PATCH` | `/api/devices/:id/settings` | `{version, changes}`; only per-Echo keys; `null` = inherit |
 | `GET` | `/api/devices/:id/instructions` | The exact prompt layers the next request sends |
