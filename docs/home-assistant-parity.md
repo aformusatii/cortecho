@@ -1,7 +1,8 @@
 # Home Assistant parity: Echo settings, wake word and voice control
 
-**Status:** requirement, not started. **Rule:** [AGENTS.md, Home Assistant
-parity](../AGENTS.md#home-assistant-parity-the-goal-and-the-boundary).
+**Status:** R1-R11 implemented on `feat/home-assistant-parity` (M1-M7);
+R12 (Bluetooth proxy) is out of scope (decision D2). **Rule:** [AGENTS.md, Home
+Assistant parity](../AGENTS.md#home-assistant-parity-the-goal-and-the-boundary).
 **Reference:** hassmic `src/hassmic/proto_esphome.c` at echo-dot-assist
 `2eebb42`. The code wins over this page; check it again before each milestone.
 
@@ -12,11 +13,12 @@ Assistant's ESPHome integration offers for an Echo running hassmic, Cortecho
 must offer as well: the same settings, the same actions, voice control as
 with Assist, and nothing beyond what Home Assistant can send.
 
-Today Cortecho speaks only part of the ESPHome API: hello/connect, ping, device
-info, time, the voice assistant, announcements and `SetKey` adoption. It never
-reads the Echo's entity list. So none of the Echo's own settings can be seen or
-changed from Cortecho, and the wake word can't be either. This page specifies
-what's missing.
+Cortecho speaks the ESPHome native API as Home Assistant's client: hello and
+ping, device info, time, the voice assistant and announcements, `SetKey`
+adoption, the Echo's entities and live states, its settings, buttons, media
+player and firmware, wake words, Assist timers, events and sensors, the
+Echo-to-Home-Assistant actions, and the Drop In and light-ring services. This
+page specifies each requirement and what was delivered.
 
 ## 2. What Home Assistant gets from hassmic
 
@@ -60,17 +62,17 @@ on the Echo.
 | Adopt and encrypt (SetKey) | ✅ | n/a |
 | Voice assistant, follow-ups, announcements | ✅ | n/a |
 | Time sync | ✅ | n/a |
-| Entity list and live states | ❌ | R1 |
-| Wake word and Wake word 2 selects | ❌ | **R2 (first)** |
-| Switches, numbers, selects, light | ❌ | R3 |
-| Media player controls | partly (announcements only) | R4 |
-| Buttons (identify, stop ringing, restart, factory reset) | ❌ | R5 |
-| Firmware update entity | ❌ | R6 |
-| Voice control of the Echo's entities (Assist) | ❌ | R7 |
-| Assist timers | ❌ | R8 |
-| Events and sensors (button, sound, wake, whisper, last heard) | ❌ | R9 |
-| Echo → Home Assistant actions and state requests | ❌ | R10 |
-| Drop In, light ring LEDs (services) | ❌ | R11 |
+| Entity list and live states | ✅ | R1 |
+| Wake word and Wake word 2 selects | ✅ | **R2 (first)** |
+| Switches, numbers, selects, light | ✅ | R3 |
+| Media player controls | ✅ | R4 |
+| Buttons (identify, stop ringing, restart, factory reset) | ✅ | R5 |
+| Firmware update entity | ✅ | R6 |
+| Voice control of the Echo's entities (Assist) | ✅ | R7 |
+| Assist timers | ✅ | R8 |
+| Events and sensors (button, sound, wake, whisper, last heard) | ✅ | R9 |
+| Echo → Home Assistant actions and state requests | ✅ | R10 |
+| Drop In, light ring LEDs (services) | ✅ | R11 |
 | Bluetooth proxy | ❌ | R12 (out of scope) |
 
 ## 4. Requirements
@@ -177,16 +179,32 @@ on the Echo.
   control it (Home Assistant's "Expose" switch). It is stored in SQLite (one
   row per device + `object_id`; a migration that only adds). The defaults (D3)
   follow Home Assistant's: the light, switches and the media player are
-  exposed; numbers, selects, buttons, the wake-word selects and the firmware
-  update are not, until the owner exposes them. Secrets are never exposed.
+  exposed, but never an entity the Echo marks **config** or **diagnostic**
+  (Home Assistant's Expose list skips those); numbers, selects, buttons, the
+  wake-word selects and the firmware update are not, until the owner exposes
+  them. Secrets are never exposed.
 - **Targeting:** a request without a named Echo means the Echo that heard it
   ("turn on do not disturb"). Naming one ("mute the kitchen Echo") targets that
   Echo by its device name. Several matches → the agent asks which one.
 - The tool reports what the Echo confirmed (R3's reported state), so the
   spoken answer matches reality. Unexposed entities aren't in the tool's
   description at all.
-- Mark the tool `destructive: true`. Its tool policy follows the existing
-  per-tool settings (auto/confirm), like any other tool.
+- **A spoken yes for the irreversible actions.** Pressing `restart` or
+  `factory_reset` and installing firmware (`install_update`) go through the
+  same confirm-by-voice barrier as a connector tool (`mcp/confirmations.ts`,
+  the registry's pending action on the speaker's session): the call in one
+  turn only prepares the action and the model says exactly what will happen
+  ("This restarts the kitchen Echo. Should I?"), the microphone opens as for
+  any pending action, and only a later turn with the same arguments runs it.
+  An exposed button is therefore not a one-utterance factory reset. Every
+  other action runs at once, as before.
+- The Expose list is the owner's gate, as Home Assistant's Assist is: an
+  entity is controllable exactly when its "Expose to voice" switch is on.
+  The tool is therefore not destructive and needs no
+  `TOOLS_ALLOW_DESTRUCTIVE` entry; an environment-only switch would leave
+  voice control off for everyone. There is no separate per-tool policy
+  setting: the owner's choice per entity is the policy, plus the spoken yes
+  the three irreversible actions always ask for.
 
 ### R8. Assist timers
 
@@ -272,9 +290,10 @@ Bluetooth proxy messages. It's listed here so the gap is known.
    rule engine and no webhooks on them.
 2. **D2, Bluetooth proxy: out of scope** (R12).
 3. **D3, Expose defaults: as Home Assistant does** (R7). The light, switches
-   and the media player are exposed. Numbers (volumes, equalizer), selects
-   (the wake word too), buttons and the firmware update are not, until the
-   owner exposes them.
+   and the media player are exposed, except anything the Echo marks config or
+   diagnostic (Home Assistant's Expose list skips those). Numbers (volumes,
+   equalizer), selects (the wake word too), buttons and the firmware update
+   are not, until the owner exposes them.
 
 ## 7. Milestones
 
@@ -283,10 +302,10 @@ Each milestone is one PR, testable with `FakeEcho`, with docs updated
 
 | M | Scope | Done when |
 |---|---|---|
-| M1 | R1 entity model + read-only "Echo settings" tab | The real Echo's entities and states appear in the UI after a deploy |
-| M2 | R2 wake word | The owner switches between "Computer" and "Alexa" from Cortecho, and the Echo wakes on the new word |
-| M3 | R3 + R4 + R5 (non-destructive buttons) | Mute, DND, volumes, equalizer, light work from the UI |
-| M4 | R5 restart/factory reset + R6 firmware | Confirm dialogs; install refused on plaintext links |
-| M5 | R7 voice control + Expose list | "Turn on do not disturb" works by voice on the speaking Echo |
-| M6 | R8 timers | "Set a timer for 5 minutes" rings on that Echo |
-| M7 | R9 + R10 + R11 | Events log, whisper hint, Bluetooth messages spoken, Drop In by voice |
+| M1 | R1 entity model + read-only "Echo settings" tab | ✅ The Echo's entities and states appear in the UI (FakeEcho tests; deploy still to try) |
+| M2 | R2 wake word | ✅ The owner switches between "Computer" and "Alexa" from Cortecho (FakeEcho tests; deploy still to try) |
+| M3 | R3 + R4 + R5 (non-destructive buttons) | ✅ Mute, DND, volumes, equalizer, light and media player work from the UI (FakeEcho tests; deploy still to try) |
+| M4 | R5 restart/factory reset + R6 firmware | ✅ Confirm dialogs; install refused on plaintext links (FakeEcho tests; deploy still to try) |
+| M5 | R7 voice control + Expose list | ✅ "Turn on do not disturb" works by voice on the speaking Echo (FakeEcho and Playwright tests; smoke scenario added, not run; deploy still to try) |
+| M6 | R8 timers | ✅ "Set a timer for 5 minutes" rings on that Echo (FakeEcho, routes, tool and Playwright tests; smoke scenario added, not run; deploy still to try) |
+| M7 | R9 + R10 + R11 | ✅ Events log, whisper hint, Bluetooth messages spoken, arbitration key handoff, Drop In by voice and from the page, ring LEDs (FakeEcho, routes, tool and Playwright tests; deploy still to try) |

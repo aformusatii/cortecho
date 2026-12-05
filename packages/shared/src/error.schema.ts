@@ -11,6 +11,10 @@ export const API_ERROR_CODES = [
   // The Echo is not connected, or it is in the middle of a voice turn.
   'ECHO_UNAVAILABLE',
   'ECHO_BUSY',
+  // The write was sent but the Echo did not report the requested state.
+  'ECHO_UNCONFIRMED',
+  // The Echo/link cannot accept this action (e.g. a firmware install over plaintext).
+  'ECHO_ACTION_REFUSED',
   // Adding an Echo (spec §7.3/§7.4): nothing answered, or the device is not a voice Echo.
   'ECHO_UNREACHABLE',
   'NOT_AN_ECHO',

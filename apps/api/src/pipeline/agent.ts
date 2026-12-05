@@ -115,6 +115,16 @@ export class ResponsesAgent implements Agent {
     const input: ResponseItem[] = [
       ...session.history,
       { role: 'developer', content: `Current local date and time: ${this.localTime(now(), settings)}.` },
+      // R9: hassmic's whisper sensor, read after speech to text. A message (not
+      // the instructions) keeps the cached prompt prefix the same every turn.
+      ...(context.whispered
+        ? [
+            {
+              role: 'developer',
+              content: 'The user whispered this request. Answer quietly, in a whisper, as they did.',
+            },
+          ]
+        : []),
       { role: 'user', content: text },
     ];
     const toolCalls: ToolCallRecord[] = [];

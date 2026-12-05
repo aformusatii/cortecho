@@ -81,6 +81,39 @@ is done once.
   them (a doorbell, a finished backup, a reminder).
 - **Several Echos**, each with its own prompt, memory and room-dependent
   settings.
+- **The Echo's own settings, live and writable**: every entity hassmic lists
+  (sound, lights, timers, Bluetooth, Drop In, system) with the state it
+  reports; switches, numbers, selects and the light ring changed from the
+  Echo page, the media player's volume/mute/stop and URL playback, one-click
+  identify/stop-ringing, restart and factory reset behind confirmations, and
+  firmware check/install with progress. The wake word (and wake word 2) is
+  switched there too.
+- **Voice control of the Echo's own settings**: ask the assistant to turn an
+  exposed switch or light on or off, set a volume or number, choose a wake
+  word or press a button. Each entity has an **Expose to voice** switch,
+  defaulting to Home Assistant's Assist choices: the light, switches and media
+  player on (except config and diagnostic entities), everything else off until
+  the owner says otherwise. Unexposed entities are not in the assistant's
+  instructions at all. Restart, factory reset and firmware install ask for a
+  spoken yes before they run.
+- **Assist timers**: "set a timer for 5 minutes on the pasta", "how long is
+  left", pause/resume, add time, cancel one or all, and "stop the timer" while
+  it rings. Timers run in Cortecho's memory per Echo (a restart loses them; up
+  to 8, 24 hours each) and ring on the Echo that started them. The Echo page
+  shows the running timers with pause/resume/cancel and the ring with Stop.
+- **The Echo's events and sensors**: button presses, wake words, sounds and
+  Drop In results are recorded in a short in-memory log with their times and
+  shown on the Echo page, beside what it last heard and replied, the whisper
+  sensor, illuminance, Wi-Fi motion, Bluetooth speaker and arbitration peers.
+  A whispered request makes the assistant answer quietly.
+- **Echo to Home Assistant actions**: with the per-Echo **Home Assistant
+  actions** switch on, the Echo can ask Cortecho to speak a Bluetooth message
+  and to hand its wake-word arbitration key to another Echo Cortecho manages.
+  Off by default; the Echo's events are recorded either way.
+- **Drop In and the light ring**: call another Echo by name from the Echo page
+  or by voice ("drop in on the kitchen"), and set the ring LED by LED while the
+  per-LED feature is on. Drop In needs the encrypted link, as with Home
+  Assistant.
 - **A web UI**: live connection state, turn history and timings, all settings
   (no restart), per-Echo tunings.
 - **A fake Echo** for development: the whole voice loop with no hardware.
@@ -273,8 +306,10 @@ subscription.
 **Can it control my smart home?** Yes, through the HTTP tool, scripts, or the
 Home Assistant REST tool. Destructive actions need an explicit allow-list.
 
-**Can I change the wake word?** Yes, on the Echo, with Amazon's models. See
-[Echo setup](docs/echo-setup.md#wake-word).
+**Can I change the wake word?** Yes: pick another installed model on the
+Echo's page in Cortecho, where hassmic runs a local wake engine. The Echo's
+own settings page still owns the engine choice and model downloads, as it
+does for Home Assistant. See [Echo setup](docs/echo-setup.md#wake-word).
 
 **Can I go back to Alexa?** Yes: undo the echo-dot-assist installation and
 re-register the device with Amazon. Cortecho changes nothing on the Echo.
@@ -313,9 +348,12 @@ Report another model with the **Device report** issue template. Cortecho needs
   reverse proxy with login in front.
 - **`gpt-4o-mini-tts` shuts down on 2027-01-06.** Set a supported speech model
   before then, or wait for the Realtime API mode.
-- **No timers, media player, light ring, Bluetooth or Drop In.** Cortecho
-  subscribes only to the voice assistant.
-- Roadmap: Realtime API mode, example tools (timer, weather, webhook), persona
+- **No Bluetooth proxy and no event automations.** Those are the remaining
+  Home Assistant parity gaps (a Bluetooth proxy has nothing to serve here, and
+  the events are recorded and shown but trigger nothing).
+- **Assist timers live in memory.** A Cortecho restart loses them and stops a
+  ring already playing. Up to 8 per Echo, 24 hours each.
+- Roadmap: Realtime API mode, example tools (weather, webhook), persona
   files, `stdio` MCP servers, MCP resources, a tested fully local recipe, and a
   device matrix.
 

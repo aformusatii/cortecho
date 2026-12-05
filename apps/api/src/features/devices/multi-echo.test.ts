@@ -224,18 +224,25 @@ describe('two Echos', () => {
       { name: 'Bedroom', nodeName: 'bedroom' },
     ]);
     await bothConnected();
+    const ids = deviceId('Kitchen');
+    // The entity list is part of this turn's tool snapshot (echo_control).
+    await waitUntil(() => ctx.runtime.devices.entitiesDocument(ids).listed);
     await echoes[0]?.runPipeline(syntheticSpeech());
     await waitUntil(() => ctx.turns.latest(5).length === 1);
 
-    const ids = deviceId('Kitchen');
     const document = await json<{ text: string }>(await ctx.app.request(`/api/devices/${ids}/instructions`));
     const sentSettings = ctx.services.calls.agentSettings[0];
     const sentDevice = ctx.services.calls.agentDevices[0];
     expect(sentSettings).toBeDefined();
+    const settings = sentSettings as NonNullable<typeof sentSettings>;
+    // The turn's tool set (and its confirm policy) is part of the prompt.
+    const toolSet = ctx.runtime.tools.snapshot({ settings, deviceId: ids });
     const expected = buildInstructions({
-      settings: sentSettings as NonNullable<typeof sentSettings>,
-      listenTool: listenToolOptions(sentSettings as NonNullable<typeof sentSettings>),
+      settings,
+      listenTool: listenToolOptions(settings),
       device: sentDevice,
+      connectors: toolSet.connectors(),
+      hasConfirmTools: toolSet.hasConfirmTools(),
     });
     expect(document.text).toBe(expected);
   });

@@ -65,12 +65,25 @@ A `DiscoveredEcho` has `mac`, `host`, `port`, `nodeName`, `friendlyName`,
 |---|---|---|
 | `GET` | `/api/devices` | `DeviceStatus[]` (never a key, only `hasKey`) |
 | `POST` | `/api/devices` | `{name, kind?, host, port?, apiKey?, enabled?, prompt?}` → 201; 409 on a duplicate name or `host:port` |
-| `PATCH` | `/api/devices/:id` | Any field; `apiKey: null` clears it, absent keeps it. Restarts the link only when host/port/key/enabled changed |
+| `PATCH` | `/api/devices/:id` | Any field; `apiKey: null` clears it, absent keeps it. `allowHomeAssistantActions: boolean` stores the per-Echo permission (off by default, no reconnect). Restarts the link only when host/port/key/enabled changed |
 | `DELETE` | `/api/devices/:id` | Stops the link; turns keep their history with `deviceId` null |
 | `POST` | `/api/devices/:id/reconnect` | Drops and reopens the link |
 | `POST` | `/api/devices/:id/conversation/reset` | Drops that Echo's conversation memory (and any pending confirm). 204; idempotent; 404 for an unknown device |
 | `POST` | `/api/devices/:id/accept-device` | Stores the node name the Echo now reports after `unexpected-device` |
 | `POST` | `/api/devices/:id/test-sound` | Plays the bundled chime through the reply-audio path (no OpenAI call) and waits up to 8 s: `{downloaded, finished, url}`. 409 while the Echo is in a turn or not connected |
+| `GET` | `/api/devices/:id/entities` | `{connected, listed, updatedAt, entities, exposures}`: the Echo's entity list with latest states and the effective "Expose to voice" values (including the app-side `wake_word_select` ids while wake words are available). Secrets are masked (`secret: true`, `state: null`); offline returns `connected:false` with an empty list |
+| `GET` | `/api/devices/:id/events` | `{events}`: the Echo's recent event entities (button, wake word, sound, Drop In result), newest first, each `{key, objectId, name, eventType, at}`. Memory only, at most 50; 404 for an unknown device |
+| `POST` | `/api/devices/:id/drop-in` | `{target}`: the Cortecho name of another Echo. Sends its learned node name through this Echo's keyed link; `{target}` back. 404 unknown name, 400 itself, 409 `ECHO_ACTION_REFUSED` on a plaintext link or without Drop In, 409 `ECHO_UNAVAILABLE` for a disabled or not-yet-connected target |
+| `POST` | `/api/devices/:id/ring-leds` | `{colors: string[]}`: one `#rrggbb` or `''` (dark) per LED, 1-24 entries. `{sent: true}`; 400 for a bad colour or count, 409 `ECHO_ACTION_REFUSED` while the per-LED service is not listed |
+| `PUT` | `/api/devices/:id/exposures/:objectId` | `{exposed: boolean}` → `{objectId, exposed}`. 400 for a secret or a service voice cannot call (only `drop_in` among services; events are readable), 404 for an unknown object id or device |
+| `GET` | `/api/devices/:id/entities/:key/secret` | One explicit reveal of a secret entity (the Sendspin pairing token): `{value}`, `Cache-Control: no-store`, 404 for anything else |
+| `POST` | `/api/devices/:id/entities/:key/command` | One write to the Echo: `{type:"switch",state}` \| `{type:"number",value}` \| `{type:"select",option}` \| `{type:"button"}` \| `{type:"light",state?,brightness?,rgb?,colorBrightness?,colorMode?,effect?}` \| `{type:"media_player",command?,volume?,mediaUrl?,announcement?}` \| `{type:"update",action:"check"\|"install"}` → `{entity}` (the state the Echo reported). A stateful write waits up to a few seconds for the Echo; 400 `VALIDATION_ERROR` (wrong type, out of range/step, unknown option/effect, bad URL), 404 `NOT_FOUND` (unknown entity), 409 `ECHO_UNAVAILABLE` (offline), 409 `ECHO_UNCONFIRMED` (sent, not confirmed), 409 `ECHO_ACTION_REFUSED` (e.g. a firmware install over plaintext) |
+| `GET` | `/api/devices/:id/wake-word` | `{available, active, maxActive, connected, loaded, webUiAddress}` from the Echo's configuration response |
+| `PUT` | `/api/devices/:id/wake-word` | `{active: string[]}` (1-2 ids, never empty); sends 123, re-requests the configuration, returns what the Echo reports. 400 for an empty/unknown/too-many list, 409 when offline or unconfirmed |
+| `GET` | `/api/devices/:id/timers` | `{supported, connected, timers, ringing}`: the timers Cortecho runs in memory for this Echo (`id, name, createdSeconds, totalSeconds, remainingSeconds, active`) and the ring the Echo reports (`{active, names}`). `supported:false` when its firmware has no `TIMERS` feature |
+| `POST` | `/api/devices/:id/timers` | `{seconds, name?}` → `{timer}`. 400 for a duration outside 1 s…24 h or a name over 60 characters, 409 `ECHO_UNAVAILABLE` offline, 409 `ECHO_ACTION_REFUSED` without `TIMERS`, 409 `CONFLICT` when 8 timers already run |
+| `POST` | `/api/devices/:id/timers/stop-ringing` | Ends a ring through the Echo's `stop_ringing` button (media stop as fallback) → `{ringing:false}` |
+| `POST` | `/api/devices/:id/timers/:timerId/command` | `{action:"pause"\|"resume"\|"add_time"\|"remove_time"\|"cancel", seconds?}` → `{timer}` (null after cancel). `seconds` is required for add/remove; 404 for a timer that is no longer running. Timers are lost when Cortecho restarts |
 | `GET` | `/api/devices/:id/settings` | `{version, overrides, effective}` |
 | `PATCH` | `/api/devices/:id/settings` | `{version, changes}`; only per-Echo keys; `null` = inherit |
 | `GET` | `/api/devices/:id/instructions` | The exact prompt layers the next request sends |

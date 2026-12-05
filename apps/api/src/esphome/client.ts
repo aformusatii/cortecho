@@ -1,7 +1,22 @@
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
-import type { EchoConnectionState, EchoEncryption, EchoInfo, EchoProblem } from '@cortecho/shared';
+import type {
+  EchoConnectionState,
+  EchoEncryption,
+  EchoEntity,
+  EchoInfo,
+  EchoProblem,
+} from '@cortecho/shared';
 import { createLogger, errorMessage } from '../lib/logger.ts';
+import {
+  decodeEntityListMessage,
+  decodeEntityStateMessage,
+  type EntityCommand,
+  type EntityStateUpdate,
+  encodeEntityCommand,
+  isEntityListMessageId,
+  isEntityStateMessageId,
+} from './entity-messages.ts';
 import {
   EncryptionRequiredError,
   encodeNoiseFrame,
@@ -17,23 +32,34 @@ import {
   decodeAnnounceFinished,
   decodeDeviceInfo,
   decodeHelloResponse,
+  decodeHomeAssistantAction,
+  decodeHomeAssistantStateRequest,
   decodeVoiceAssistantAudio,
+  decodeVoiceAssistantConfiguration,
   decodeVoiceAssistantRequest,
   encodeAnnounceRequest,
   encodeEmpty,
   encodeGetTimeResponse,
   encodeHelloRequest,
+  encodeHomeAssistantState,
   encodeSubscribeVoiceAssistant,
   encodeVoiceAssistantEvent,
   encodeVoiceAssistantResponse,
+  encodeVoiceAssistantSetConfiguration,
+  encodeVoiceAssistantTimerEvent,
+  type HomeAssistantAction,
+  type HomeAssistantStateRequest,
   MSG,
   MSG_NAMES,
   VA_EVENT_NAMES,
   VA_FEATURE,
+  VA_TIMER_EVENT_NAMES,
   type VaEventData,
   type VaEventType,
   type VoiceAssistantAudio,
+  type VoiceAssistantConfiguration,
   type VoiceAssistantRequest,
+  type VoiceAssistantTimerEvent,
 } from './messages.ts';
 import { NoiseError, NoiseInitiator } from './noise.ts';
 
@@ -74,11 +100,29 @@ type ClientEvents = {
   'announce-finished': [{ success: boolean }];
   /** The Echo's DeviceInfoResponse (its node name is what the manager tracks). */
   'device-info': [DeviceInfo];
+  /** One ListEntities*Response, with no state yet. */
+  'entity-list': [EchoEntity];
+  /** ListEntitiesDoneResponse: the list is complete and states were subscribed. */
+  'entity-list-done': [];
+  /** One state change for an entity already in the list. */
+  'entity-state': [EntityStateUpdate];
+  'wake-word-config': [VoiceAssistantConfiguration];
+  /** R10: an action hassmic asked Home Assistant to perform (announce, arbitration key, tag). */
+  'home-assistant-action': [HomeAssistantAction];
+  /** R10: "send me the state of this entity once" (arbitration tag lookups). */
+  'home-assistant-state-request': [HomeAssistantStateRequest];
   connected: [];
   disconnected: [];
 };
 
 type Phase = 'handshake' | 'hello' | 'ready';
+
+/** One requestWakeWordConfiguration waiting for its answer. */
+type WakeWordWaiter = {
+  resolve: (config: VoiceAssistantConfiguration) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout | null;
+};
 
 /**
  * The app's single ESPHome API connection to hassmic. We take Home
@@ -101,6 +145,12 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private pingTimer: NodeJS.Timeout | null = null;
   private lastSeenMs = 0;
+  /** One SubscribeStatesRequest per link, sent only after ListEntitiesDoneResponse. */
+  private statesSubscribed = false;
+  /** Wake-word requests in flight, oldest first (answers arrive in order). */
+  private readonly wakeWordWaiters: WakeWordWaiter[] = [];
+  /** Unknown entity message ids are logged once, not on every reconnect. */
+  private readonly unknownEntityTypes = new Set<number>();
 
   state: EchoConnectionState = 'disconnected';
   connectedSince: Date | null = null;
@@ -120,6 +170,14 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
     return this.options.apiKey ? 'noise' : 'plaintext';
   }
 
+  /**
+   * R8: hassmic advertises TIMERS in DeviceInfo. Home Assistant checks it
+   * before sending timer events, so nothing is sent to a build without it.
+   */
+  get supportsTimers(): boolean {
+    return ((this.info?.voiceAssistantFeatureFlags ?? 0) & VA_FEATURE.TIMERS) !== 0;
+  }
+
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
@@ -132,6 +190,7 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.stopPing();
+    this.failWakeWordWaiters();
     const socket = this.socket;
     if (!socket || socket.destroyed) {
       this.state = 'disconnected';
@@ -191,6 +250,82 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
   sendAnnounce(request: AnnounceRequest): boolean {
     log.debug('→ announce', { text: request.text });
     return this.send(MSG.VOICE_ASSISTANT_ANNOUNCE_REQUEST, encodeAnnounceRequest(request));
+  }
+
+  /** The owner picked a wake word: ids in order, first first. Empty lists are never sent. */
+  sendWakeWordConfiguration(active: string[]): boolean {
+    if (active.length === 0) return false;
+    log.debug('→ wake word configuration', { active: active.length });
+    return this.send(MSG.VOICE_ASSISTANT_SET_CONFIGURATION, encodeVoiceAssistantSetConfiguration(active));
+  }
+
+  /**
+   * Asks for the wake word configuration and resolves with the answer. Used
+   * after a set, so the UI shows what the Echo reports, not what was sent.
+   * Answers arrive in request order, so waiters are settled first-in first-out:
+   * two requests in flight must not both read the first reply.
+   */
+  requestWakeWordConfiguration(timeoutMs = 3000): Promise<VoiceAssistantConfiguration> {
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, timer: null as NodeJS.Timeout | null };
+      waiter.timer = setTimeout(() => {
+        this.removeWakeWordWaiter(waiter);
+        reject(new Error('the Echo did not report its wake word configuration'));
+      }, timeoutMs);
+      waiter.timer.unref();
+      this.wakeWordWaiters.push(waiter);
+      if (!this.send(MSG.VOICE_ASSISTANT_CONFIGURATION_REQUEST, encodeEmpty())) {
+        this.removeWakeWordWaiter(waiter);
+        reject(new Error('the Echo is not connected'));
+      }
+    });
+  }
+
+  /** Settles the oldest wake-word request; extra unsolicited answers are ignored. */
+  private settleWakeWord(config: VoiceAssistantConfiguration | null): void {
+    const waiter = this.wakeWordWaiters.shift();
+    if (!waiter) return;
+    if (waiter.timer) clearTimeout(waiter.timer);
+    if (config) waiter.resolve(config);
+    else waiter.reject(new Error('the Echo is not connected'));
+  }
+
+  private removeWakeWordWaiter(waiter: WakeWordWaiter): void {
+    const index = this.wakeWordWaiters.indexOf(waiter);
+    if (index >= 0) this.wakeWordWaiters.splice(index, 1);
+    if (waiter.timer) clearTimeout(waiter.timer);
+    waiter.timer = null;
+  }
+
+  /** A dropped link cannot answer: reject every request instead of letting each time out. */
+  private failWakeWordWaiters(): void {
+    while (this.wakeWordWaiters.length > 0) this.settleWakeWord(null);
+  }
+
+  /**
+   * R10: the answer to a state request (40). Only the keyed-link rules live in
+   * hassmic; the manager decides what to answer.
+   */
+  sendHomeAssistantState(entityId: string, state: string): boolean {
+    log.debug('→ home assistant state', { entityId });
+    return this.send(MSG.HOMEASSISTANT_STATE_RESPONSE, encodeHomeAssistantState({ entityId, state }));
+  }
+
+  /** The one generic command path; the manager checks the entity before calling it. */
+  sendEntityCommand(command: EntityCommand): boolean {
+    const { type, payload } = encodeEntityCommand(command);
+    log.debug('→ entity command', { type: command.type, key: command.key });
+    return this.send(type, payload);
+  }
+
+  /**
+   * R8: one timer change over this Echo's link. hassmic updates its running
+   * table, republishes the timer entities, and rings on finished. The manager
+   * decides when to send (only for an Echo that advertises TIMERS).
+   */
+  sendTimerEvent(event: VoiceAssistantTimerEvent): boolean {
+    log.debug(`→ timer ${VA_TIMER_EVENT_NAMES[event.type] ?? event.type}`, { total: event.totalSeconds });
+    return this.send(MSG.VOICE_ASSISTANT_TIMER_EVENT_RESPONSE, encodeVoiceAssistantTimerEvent(event));
   }
 
   // -------------------------------------------------------------------------
@@ -289,6 +424,7 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
     socket.on('close', () => {
       const wasConnected = this.state === 'connected';
       this.stopPing();
+      this.failWakeWordWaiters();
       if (this.socket === socket) {
         this.socket = null;
         this.codec = null;
@@ -380,8 +516,40 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
       case MSG.VOICE_ASSISTANT_ANNOUNCE_FINISHED:
         this.emit('announce-finished', decodeAnnounceFinished(payload));
         return;
+      case MSG.VOICE_ASSISTANT_CONFIGURATION_RESPONSE: {
+        const config = decodeVoiceAssistantConfiguration(payload);
+        this.settleWakeWord(config);
+        this.emit('wake-word-config', config);
+        return;
+      }
+      case MSG.HOMEASSISTANT_ACTION_REQUEST:
+        this.emit('home-assistant-action', decodeHomeAssistantAction(payload));
+        return;
+      case MSG.SUBSCRIBE_HOMEASSISTANT_STATE_RESPONSE:
+        this.emit('home-assistant-state-request', decodeHomeAssistantStateRequest(payload));
+        return;
+      case MSG.LIST_ENTITIES_DONE:
+        if (!this.statesSubscribed) {
+          this.statesSubscribed = true;
+          this.send(MSG.SUBSCRIBE_STATES, encodeEmpty());
+        }
+        this.emit('entity-list-done');
+        return;
       default:
-      // Entity states and the like: we never subscribe to them, hassmic may still send a few.
+        if (isEntityListMessageId(type)) {
+          const entity = decodeEntityListMessage(type, payload);
+          if (entity) this.emit('entity-list', entity);
+          else if (!this.unknownEntityTypes.has(type)) {
+            this.unknownEntityTypes.add(type);
+            log.debug(`ignoring unknown entity type ${type}`);
+          }
+          return;
+        }
+        if (isEntityStateMessageId(type)) {
+          const update = decodeEntityStateMessage(type, payload);
+          if (update) this.emit('entity-state', update);
+        }
+      // Everything else: hassmic may send a few messages we do not use.
     }
   }
 
@@ -403,6 +571,18 @@ export class EsphomeClient extends EventEmitter<ClientEvents> {
     this.send(MSG.DEVICE_INFO_REQUEST, encodeEmpty());
     // Makes us the voice assistant client: hassmic logs "voice assistant: subscribed".
     this.send(MSG.SUBSCRIBE_VOICE_ASSISTANT_REQUEST, encodeSubscribeVoiceAssistant(true));
+    // R10: take Home Assistant's place for the Echo's actions (announce,
+    // arbitration key) and its one-off state requests. Always subscribed, so
+    // tag-scanned events still arrive while the owner's allow switch is off;
+    // the manager decides what it performs. These are registrations, like the
+    // voice-assistant subscription, not writes to the Echo.
+    this.send(MSG.SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST, encodeEmpty());
+    this.send(MSG.SUBSCRIBE_HOMEASSISTANT_STATES_REQUEST, encodeEmpty());
+    // Reads only: the entity list (states are subscribed after its Done) and
+    // the wake word configuration. Nothing here changes the Echo.
+    this.statesSubscribed = false;
+    this.send(MSG.LIST_ENTITIES_REQUEST, encodeEmpty());
+    this.send(MSG.VOICE_ASSISTANT_CONFIGURATION_REQUEST, encodeEmpty());
     this.startPing();
     this.emit('connected');
   }

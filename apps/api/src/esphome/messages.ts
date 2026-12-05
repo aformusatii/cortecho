@@ -18,17 +18,62 @@ export const MSG = {
   DEVICE_INFO_REQUEST: 9,
   DEVICE_INFO_RESPONSE: 10,
   LIST_ENTITIES_REQUEST: 11,
+  LIST_BINARY_SENSOR: 12,
+  LIST_LIGHT: 15,
+  LIST_SENSOR: 16,
+  LIST_SWITCH: 17,
+  LIST_TEXT_SENSOR: 18,
   LIST_ENTITIES_DONE: 19,
   SUBSCRIBE_STATES: 20,
+  BINARY_SENSOR_STATE: 21,
+  LIGHT_STATE: 24,
+  SENSOR_STATE: 25,
+  SWITCH_STATE: 26,
+  TEXT_SENSOR_STATE: 27,
+  LIGHT_COMMAND: 32,
+  SWITCH_COMMAND: 33,
   GET_TIME_REQUEST: 36,
+  SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST: 34,
+  HOMEASSISTANT_ACTION_REQUEST: 35,
+  /**
+   * R10: hassmic asks us to subscribe (38) or to send one state (39), and our
+   * answer is 40. ESPHome names the two odd ones from the device's side:
+   * 39 is SubscribeHomeAssistantStateResponse, 40 is HomeAssistantStateResponse.
+   */
+  SUBSCRIBE_HOMEASSISTANT_STATES_REQUEST: 38,
+  SUBSCRIBE_HOMEASSISTANT_STATE_RESPONSE: 39,
+  HOMEASSISTANT_STATE_RESPONSE: 40,
+  LIST_SERVICE: 41,
+  EXECUTE_SERVICE: 42,
+  LIST_NUMBER: 49,
+  NUMBER_STATE: 50,
+  NUMBER_COMMAND: 51,
+  LIST_SELECT: 52,
+  SELECT_STATE: 53,
+  SELECT_COMMAND: 54,
+  LIST_BUTTON: 61,
+  BUTTON_COMMAND: 62,
+  LIST_MEDIA_PLAYER: 63,
+  MEDIA_PLAYER_STATE: 64,
+  MEDIA_PLAYER_COMMAND: 65,
+  LIST_EVENT: 107,
+  EVENT: 108,
+  LIST_UPDATE: 116,
+  UPDATE_STATE: 117,
+  UPDATE_COMMAND: 118,
   GET_TIME_RESPONSE: 37,
   SUBSCRIBE_VOICE_ASSISTANT_REQUEST: 89,
   VOICE_ASSISTANT_REQUEST: 90,
   VOICE_ASSISTANT_RESPONSE: 91,
   VOICE_ASSISTANT_EVENT_RESPONSE: 92,
   VOICE_ASSISTANT_AUDIO: 106,
+  /** R8: started/updated/cancelled/finished timer events from the client. */
+  VOICE_ASSISTANT_TIMER_EVENT_RESPONSE: 115,
   VOICE_ASSISTANT_ANNOUNCE_REQUEST: 119,
   VOICE_ASSISTANT_ANNOUNCE_FINISHED: 120,
+  VOICE_ASSISTANT_CONFIGURATION_REQUEST: 121,
+  VOICE_ASSISTANT_CONFIGURATION_RESPONSE: 122,
+  VOICE_ASSISTANT_SET_CONFIGURATION: 123,
   NOISE_ENCRYPTION_SET_KEY_REQUEST: 124,
   NOISE_ENCRYPTION_SET_KEY_RESPONSE: 125,
 } as const;
@@ -76,6 +121,22 @@ export const VA_FEATURE = {
 /** SubscribeVoiceAssistantRequest.flags: the mic audio comes over this connection. */
 export const VA_SUBSCRIBE_API_AUDIO = 1;
 
+/**
+ * VoiceAssistantTimerEvent (api.proto): 0-based, as hassmic's `on_timer`
+ * reads it (0 started, 1 updated, 2 cancelled, 3 finished).
+ */
+export const VA_TIMER_EVENT = {
+  STARTED: 0,
+  UPDATED: 1,
+  CANCELLED: 2,
+  FINISHED: 3,
+} as const;
+export type VaTimerEventType = (typeof VA_TIMER_EVENT)[keyof typeof VA_TIMER_EVENT];
+
+export const VA_TIMER_EVENT_NAMES: Record<number, string> = Object.fromEntries(
+  Object.entries(VA_TIMER_EVENT).map(([name, id]) => [id, name.toLowerCase()]),
+);
+
 /** VoiceAssistantRequest.flags */
 export const VA_REQUEST_FLAG = { USE_VAD: 1, USE_WAKE_WORD: 2 } as const;
 
@@ -109,6 +170,39 @@ export function encodeVoiceAssistantEvent(type: VaEventType, data: VaEventData =
     w.message(2, new ProtoWriter().string(1, name).string(2, value).finish());
   }
   return w.finish();
+}
+
+/** VoiceAssistantTimerEventResponse (115): what hassmic rings and republishes. */
+export type VoiceAssistantTimerEvent = {
+  type: VaTimerEventType;
+  id: string;
+  name: string;
+  totalSeconds: number;
+  remainingSeconds: number;
+  active: boolean;
+};
+
+export function encodeVoiceAssistantTimerEvent(event: VoiceAssistantTimerEvent): Buffer {
+  return new ProtoWriter()
+    .uint(1, event.type)
+    .string(2, event.id)
+    .string(3, event.name)
+    .uint(4, event.totalSeconds)
+    .uint(5, event.remainingSeconds)
+    .bool(6, event.active)
+    .finish();
+}
+
+export function decodeVoiceAssistantTimerEvent(data: Buffer): VoiceAssistantTimerEvent {
+  const m = new ProtoMessage(data);
+  return {
+    type: m.uint(1) as VaTimerEventType,
+    id: m.string(2),
+    name: m.string(3),
+    totalSeconds: m.uint(4),
+    remainingSeconds: m.uint(5),
+    active: m.bool(6),
+  };
 }
 
 export type AnnounceRequest = {
@@ -197,6 +291,41 @@ export function decodeVoiceAssistantRequest(data: Buffer): VoiceAssistantRequest
   return { start: m.bool(1), conversationId: m.string(2), flags: m.uint(3), wakeWordPhrase: m.string(5) };
 }
 
+export type WakeWordInfo = { id: string; wakeWord: string; languages: string[] };
+
+export type VoiceAssistantConfiguration = {
+  available: WakeWordInfo[];
+  active: string[];
+  maxActive: number;
+};
+
+export function decodeVoiceAssistantConfiguration(data: Buffer): VoiceAssistantConfiguration {
+  const m = new ProtoMessage(data);
+  return {
+    available: m.repeated(1).map((item) => {
+      const word = new ProtoMessage(item);
+      return {
+        id: word.string(1),
+        wakeWord: word.string(2),
+        languages: word.repeated(3).map((language) => language.toString('utf8')),
+      };
+    }),
+    active: m.repeated(2).map((id) => id.toString('utf8')),
+    maxActive: m.uint(3),
+  };
+}
+
+/** VoiceAssistantSetConfiguration: repeated active id field 1, first first. Never empty. */
+export function encodeVoiceAssistantSetConfiguration(active: string[]): Buffer {
+  const w = new ProtoWriter();
+  for (const id of active) w.string(1, id);
+  return w.finish();
+}
+
+export function decodeVoiceAssistantSetConfiguration(data: Buffer): string[] {
+  return new ProtoMessage(data).repeated(1).map((id) => id.toString('utf8'));
+}
+
 export type VoiceAssistantAudio = { data: Buffer; end: boolean };
 
 export function decodeVoiceAssistantAudio(data: Buffer): VoiceAssistantAudio {
@@ -210,6 +339,82 @@ export function decodeAnnounceFinished(data: Buffer): { success: boolean } {
 
 export function decodeSetKeyResponse(data: Buffer): { success: boolean } {
   return { success: new ProtoMessage(data).bool(1) };
+}
+
+// ---------------------------------------------------------------------------
+// R10: Home Assistant actions and state requests (hassmic's arb.c, bt_ask,
+// arb_scan). HomeassistantActionRequest is ESPHome's
+// HomeassistantServiceResponse: field 1 service, 2 data, 3 data_template,
+// 4 variables, 5 is_event. 39 asks for one state (entity_id 1, once 3); 40
+// answers it (entity_id 1, state 2, attributes 3).
+// ---------------------------------------------------------------------------
+
+export type HomeAssistantAction = {
+  service: string;
+  data: Record<string, string>;
+  dataTemplate: Record<string, string>;
+  variables: Record<string, string>;
+  isEvent: boolean;
+};
+
+function serviceMap(field: Buffer[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const item of field) {
+    const kv = new ProtoMessage(item);
+    out[kv.string(1)] = kv.string(2);
+  }
+  return out;
+}
+
+export function decodeHomeAssistantAction(data: Buffer): HomeAssistantAction {
+  const m = new ProtoMessage(data);
+  return {
+    service: m.string(1),
+    data: serviceMap(m.repeated(2)),
+    dataTemplate: serviceMap(m.repeated(3)),
+    variables: serviceMap(m.repeated(4)),
+    isEvent: m.bool(5),
+  };
+}
+
+/** The Echo half (FakeEcho): a service request, and the event flag. */
+export function encodeHomeAssistantAction(action: Partial<HomeAssistantAction>): Buffer {
+  const w = new ProtoWriter().string(1, action.service ?? '');
+  for (const [key, value] of Object.entries(action.data ?? {})) {
+    w.message(2, new ProtoWriter().string(1, key).string(2, value).finish());
+  }
+  for (const [key, value] of Object.entries(action.dataTemplate ?? {})) {
+    w.message(3, new ProtoWriter().string(1, key).string(2, value).finish());
+  }
+  for (const [key, value] of Object.entries(action.variables ?? {})) {
+    w.message(4, new ProtoWriter().string(1, key).string(2, value).finish());
+  }
+  if (action.isEvent) w.uint(5, 1);
+  return w.finish();
+}
+
+export type HomeAssistantStateRequest = { entityId: string; once: boolean };
+
+export function decodeHomeAssistantStateRequest(data: Buffer): HomeAssistantStateRequest {
+  const m = new ProtoMessage(data);
+  return { entityId: m.string(1), once: m.bool(3) };
+}
+
+/** The Echo half: "send me this state once" (39), as hassmic's arb_request does. */
+export function encodeHomeAssistantStateRequest(request: HomeAssistantStateRequest): Buffer {
+  return new ProtoWriter().string(1, request.entityId).bool(3, request.once).finish();
+}
+
+export type HomeAssistantState = { entityId: string; state: string };
+
+/** Our answer (40). hassmic ignores an attributes map (field 3), so it is omitted. */
+export function encodeHomeAssistantState(state: HomeAssistantState): Buffer {
+  return new ProtoWriter().string(1, state.entityId).string(2, state.state).finish();
+}
+
+export function decodeHomeAssistantState(data: Buffer): HomeAssistantState {
+  const m = new ProtoMessage(data);
+  return { entityId: m.string(1), state: m.string(2) };
 }
 
 // ---------------------------------------------------------------------------
@@ -234,6 +439,18 @@ export function encodeDeviceInfo(info: Partial<DeviceInfo>): Buffer {
     .bool(19, info.apiEncryptionSupported ?? false);
   if (info.buildTime) w.string(5, info.buildTime);
   if (info.provisionable) w.bool(26, true);
+  return w.finish();
+}
+
+export function encodeVoiceAssistantConfiguration(config: VoiceAssistantConfiguration): Buffer {
+  const w = new ProtoWriter();
+  for (const word of config.available) {
+    const item = new ProtoWriter().string(1, word.id).string(2, word.wakeWord);
+    for (const language of word.languages) item.string(3, language);
+    w.message(1, item.finish());
+  }
+  for (const id of config.active) w.string(2, id);
+  w.uint(3, config.maxActive);
   return w.finish();
 }
 

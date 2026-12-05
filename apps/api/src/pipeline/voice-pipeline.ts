@@ -112,6 +112,11 @@ export type PipelineOptions = {
   deviceId: number | null;
   /** That Echo's current name and owner-written prompt (layer 3), read per request. */
   device: () => PromptDevice | null;
+  /**
+   * R9: did the Echo report the request as whispered? Read after speech to
+   * text, when hassmic's whisper detector has long since scored it.
+   */
+  whispered?: () => boolean;
   /** Base of the reply URLs when the network.replyBaseUrl setting is empty (derived from the link). */
   fallbackReplyBaseUrl?: () => string;
   /** The tool registry: the turn's ToolSet is frozen from it at the start. */
@@ -680,6 +685,7 @@ export class VoicePipeline {
         toolSet: turn.toolSet,
         deviceId: this.options.deviceId,
         deadlineAtMs: turn.deadlineAtMs,
+        whispered: this.options.whispered?.() ?? false,
       });
       signal.throwIfAborted();
       turn.timings.agentDoneMs = this.elapsed(turn);

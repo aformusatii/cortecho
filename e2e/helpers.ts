@@ -9,7 +9,7 @@ export const isMobile = (testInfo: TestInfo) => testInfo.project.name === 'mobil
  * one and two are discoverable, keyed has a key from the start, hidden is only
  * reachable by its address.
  */
-export { FAKE_ECHO_KEY, FAKE_ECHO_PORTS };
+export { FAKE_ECHO_CONTROL_PORT, FAKE_ECHO_KEY, FAKE_ECHO_PORTS };
 
 /**
  * Saves a screenshot to docs/screenshots/<project>-<name>.png.
@@ -32,10 +32,15 @@ export async function waitForStatus(page: Page) {
 /** A device on a FakeEcho (kind `test` by default, so it is not announced to). */
 export async function createDevice(
   request: APIRequestContext,
-  { name, port, kind = 'test' }: { name: string; port: number; kind?: 'echo' | 'test' },
+  {
+    name,
+    port,
+    kind = 'test',
+    apiKey,
+  }: { name: string; port: number; kind?: 'echo' | 'test'; apiKey?: string },
 ) {
   const response = await request.post('/api/devices', {
-    data: { name, kind, host: '127.0.0.1', port },
+    data: { name, kind, host: '127.0.0.1', port, ...(apiKey ? { apiKey } : {}) },
   });
   expect(response.status(), await response.text()).toBe(201);
   return (await response.json()) as { id: number; name: string; port: number };

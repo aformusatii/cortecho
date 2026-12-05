@@ -1,11 +1,23 @@
 import type {
   DeviceSettingsDocument,
   DeviceStatus,
+  EchoEntitiesDocument,
+  EchoEntityCommand,
+  EchoEntityCommandResult,
+  EchoEventsDocument,
+  EchoTimer,
+  EchoTimersDocument,
+  EntityExposureResult,
+  EntityExposureUpdate,
   Health,
   SayResponse,
   SettingsDocument,
+  TimerCommand,
+  TimerStart,
   Turn,
   VoiceSampleRequest,
+  WakeWordDocument,
+  WakeWordSet,
 } from '@cortecho/shared';
 
 /**
@@ -116,6 +128,70 @@ export class CortechoApi {
 
   turns(deviceId: number, limit = 20): Promise<Turn[]> {
     return this.request<Turn[]>(`/api/turns?limit=${limit}&deviceId=${deviceId}`);
+  }
+
+  /** The Echo's live entities, states and R7 exposure map. */
+  entities(deviceId: number): Promise<EchoEntitiesDocument> {
+    return this.request<EchoEntitiesDocument>(`/api/devices/${deviceId}/entities`);
+  }
+
+  commandEntity(deviceId: number, key: number, command: EchoEntityCommand): Promise<EchoEntityCommandResult> {
+    return this.request<EchoEntityCommandResult>(`/api/devices/${deviceId}/entities/${key}/command`, {
+      ...this.json(command),
+      method: 'POST',
+    });
+  }
+
+  putExposure(deviceId: number, objectId: string, exposed: boolean): Promise<EntityExposureResult> {
+    const body: EntityExposureUpdate = { exposed };
+    return this.request<EntityExposureResult>(
+      `/api/devices/${deviceId}/exposures/${encodeURIComponent(objectId)}`,
+      { ...this.json(body), method: 'PUT' },
+    );
+  }
+
+  /** R8: the timers Cortecho runs for this Echo. */
+  timers(deviceId: number): Promise<EchoTimersDocument> {
+    return this.request<EchoTimersDocument>(`/api/devices/${deviceId}/timers`);
+  }
+
+  startTimer(deviceId: number, input: TimerStart): Promise<{ timer: EchoTimer }> {
+    return this.request<{ timer: EchoTimer }>(`/api/devices/${deviceId}/timers`, this.json(input));
+  }
+
+  timerCommand(
+    deviceId: number,
+    timerId: string,
+    command: TimerCommand,
+  ): Promise<{ timer: EchoTimer | null }> {
+    return this.request<{ timer: EchoTimer | null }>(
+      `/api/devices/${deviceId}/timers/${encodeURIComponent(timerId)}/command`,
+      this.json(command),
+    );
+  }
+
+  stopTimerRinging(deviceId: number): Promise<{ ringing: boolean }> {
+    return this.request<{ ringing: boolean }>(`/api/devices/${deviceId}/timers/stop-ringing`, {
+      method: 'POST',
+    });
+  }
+
+  /** R2: the wake words the Echo offers and which ones listen now. */
+  wakeWord(deviceId: number): Promise<WakeWordDocument> {
+    return this.request<WakeWordDocument>(`/api/devices/${deviceId}/wake-word`);
+  }
+
+  setWakeWord(deviceId: number, active: string[]): Promise<WakeWordDocument> {
+    const body: WakeWordSet = { active };
+    return this.request<WakeWordDocument>(`/api/devices/${deviceId}/wake-word`, {
+      ...this.json(body),
+      method: 'PUT',
+    });
+  }
+
+  /** R9: the Echo's recent event entities, newest first. */
+  events(deviceId: number): Promise<EchoEventsDocument> {
+    return this.request<EchoEventsDocument>(`/api/devices/${deviceId}/events`);
   }
 
   say(text: string, { deviceId, all }: { deviceId?: number; all?: boolean } = {}): Promise<SayResponse> {

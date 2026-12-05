@@ -15,6 +15,13 @@ because they are read at different times.
 > SQLite, then ignores them. The app warns at startup about variables that are
 > now ignored. Change them in the UI instead.
 
+One Echo property is a permission rather than a setting: **Allow this Echo to
+perform Home Assistant actions** on the Echo's settings tab. It is off by
+default, stored as `devices.allow_home_assistant_actions`, and read live by
+the link. It gates only the actions Cortecho performs for that Echo (speaking
+a Bluetooth announcement, handing its arbitration key to another Echo); the
+Echo's events are still recorded while it is off.
+
 ## 1. Environment-only
 
 These are read on every start and are deliberately not in the UI yet (the UI
@@ -62,6 +69,20 @@ instead:
   }
 }
 ```
+
+`echo_control` is not listed in `TOOLS_ALLOW_DESTRUCTIVE` and is not a
+destructive tool: the per-entity **Expose to voice** switch on the Echo's
+settings tab is its gate, as Home Assistant's Assist Expose list is. An
+environment-only allow-list would leave voice control off for every owner.
+Pressing restart or factory reset and installing firmware always wait for a
+spoken yes through the same code barrier as a `confirm` connector tool (one
+turn prepares the action and asks, the next turn with the same arguments runs
+it), so exposing those buttons does not make them a one-utterance action.
+
+The `timer` tool is not destructive either and needs no allow-list: Assist
+timers are ephemeral, in-memory state like Home Assistant's, and "set a timer"
+works for every owner out of the box. They are lost when Cortecho restarts; up
+to 8 run per Echo, each at most 24 hours.
 
 ## 2. Imported once, then stored in SQLite
 

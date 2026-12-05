@@ -54,6 +54,32 @@ const message = (text: string) => ({
 const signal = new AbortController().signal;
 
 describe('ResponsesAgent', () => {
+  it('tells the model the request was whispered, as a developer message', async () => {
+    const { agent, requests, settings } = makeAgent([message('Quietly: it is noon.')]);
+    const sessions = new AgentSessions();
+    const session = sessions.get('test', 60_000, 0);
+    await agent.reply('what time is it', signal, undefined, {
+      settings,
+      session,
+      whispered: true,
+    });
+    expect(requests[0]?.input).toContainEqual({
+      role: 'developer',
+      content: 'The user whispered this request. Answer quietly, in a whisper, as they did.',
+    });
+
+    const plain = makeAgent([message('It is noon.')]);
+    const plainSession = new AgentSessions().get('test', 60_000, 0);
+    await plain.agent.reply('what time is it', signal, undefined, {
+      settings: plain.settings,
+      session: plainSession,
+    });
+    expect(plain.requests[0]?.input).not.toContainEqual({
+      role: 'developer',
+      content: 'The user whispered this request. Answer quietly, in a whisper, as they did.',
+    });
+  });
+
   it('answers directly when no tool is needed', async () => {
     const { reply, requests } = makeAgent([message('Hello there.')]);
     expect(await reply('hi', signal)).toEqual({ text: 'Hello there.', toolCalls: [] });

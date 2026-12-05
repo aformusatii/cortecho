@@ -1,4 +1,16 @@
-import type { DeviceStatus, Turn, VoiceSampleRequest } from '@cortecho/shared';
+import type {
+  DeviceStatus,
+  EchoEntitiesDocument,
+  EchoEntity,
+  EchoEntityCommand,
+  EchoEntityCommandResult,
+  EchoTimer,
+  EchoTimersDocument,
+  EntityExposureResult,
+  TimerStart,
+  Turn,
+  VoiceSampleRequest,
+} from '@cortecho/shared';
 import { FakeEcho } from '../../apps/api/src/esphome/fake-echo.ts';
 import { parseApiKey } from '../../apps/api/src/esphome/noise.ts';
 import { pcmToWav } from '../../apps/api/src/pipeline/audio.ts';
@@ -306,6 +318,55 @@ export class SmokeEcho {
   /** POST /api/say to this Echo (or to all, `@audible`). */
   async announce(text: string, { all = false }: { all?: boolean } = {}): Promise<void> {
     await this.api.say(text, all ? { all: true } : { deviceId: this.deviceId ?? undefined });
+  }
+
+  /** The Test Echo's live entities and exposure map (R7). */
+  async entities(): Promise<EchoEntitiesDocument> {
+    if (this.deviceId === null) throw new Error('the Test Echo is not set up');
+    return this.api.entities(this.deviceId);
+  }
+
+  /** One entity by its hassmic object id, from the live list. */
+  async entity(objectId: string): Promise<EchoEntity | undefined> {
+    return (await this.entities()).entities.find((entity) => entity.objectId === objectId);
+  }
+
+  /** One write over the HTTP API, by object id (used for setup and cleanup). */
+  async commandEntity(objectId: string, command: EchoEntityCommand): Promise<EchoEntityCommandResult> {
+    if (this.deviceId === null) throw new Error('the Test Echo is not set up');
+    const entity = await this.entity(objectId);
+    if (!entity) throw new Error(`the Test Echo does not list ${objectId}`);
+    return this.api.commandEntity(this.deviceId, entity.key, command);
+  }
+
+  /** R7: set one Expose switch on the Test Echo. */
+  async setExposure(objectId: string, exposed: boolean): Promise<EntityExposureResult> {
+    if (this.deviceId === null) throw new Error('the Test Echo is not set up');
+    return this.api.putExposure(this.deviceId, objectId, exposed);
+  }
+
+  /** R8: the timers Cortecho runs for the Test Echo. */
+  async timers(): Promise<EchoTimersDocument> {
+    if (this.deviceId === null) throw new Error('the Test Echo is not set up');
+    return this.api.timers(this.deviceId);
+  }
+
+  /** R8: start a timer over HTTP (setup/cleanup, not a voice step). */
+  async startTimer(input: TimerStart): Promise<EchoTimer> {
+    if (this.deviceId === null) throw new Error('the Test Echo is not set up');
+    return (await this.api.startTimer(this.deviceId, input)).timer;
+  }
+
+  /** R8: cancel one timer over HTTP. */
+  async cancelTimer(timerId: string): Promise<void> {
+    if (this.deviceId === null) throw new Error('the Test Echo is not set up');
+    await this.api.timerCommand(this.deviceId, timerId, { action: 'cancel' });
+  }
+
+  /** R8: silence a ring over HTTP. */
+  async stopTimerRinging(): Promise<void> {
+    if (this.deviceId === null) throw new Error('the Test Echo is not set up');
+    await this.api.stopTimerRinging(this.deviceId);
   }
 
   /** POST /api/say, returning the WAV the Echo downloaded (null when none arrived). */

@@ -9,6 +9,7 @@ import type { EsphomeClient } from './esphome/client.ts';
 import { normalizeMac } from './esphome/mac.ts';
 import { DeviceManager } from './features/devices/device-manager.ts';
 import { createDevicesRepository } from './features/devices/devices.repository.ts';
+import { createEntityExposuresRepository, EntityExposureStore } from './features/devices/entity-exposures.ts';
 import { createDiscoveryRepository } from './features/discovery/discovery.repository.ts';
 import { DiscoveryService } from './features/discovery/discovery.service.ts';
 import type { MdnsBrowser } from './features/discovery/mdns.ts';
@@ -16,6 +17,7 @@ import type { tcpConnect } from './features/discovery/subnet.ts';
 import { importSettingsFromEnvironment } from './features/settings/import.ts';
 import { SettingsStore } from './features/settings/settings-store.ts';
 import { createSetupRepository } from './features/setup/setup.repository.ts';
+import { TimerService } from './features/timers/timer-service.ts';
 import { createTurnsRepository } from './features/turns/turns.repository.ts';
 import type { VoiceRuntime } from './features/voice/voice-runtime.ts';
 import { createSecretBox } from './lib/secret-box.ts';
@@ -25,9 +27,9 @@ import { McpToolSource } from './mcp/mcp-tool-source.ts';
 import { AgentSessions } from './pipeline/agent-sessions.ts';
 import type { PromptDevice } from './pipeline/prompt-layers.ts';
 import { ReplyAudioStore } from './pipeline/reply-audio.ts';
-import type { AgentReply, VoiceServices } from './pipeline/services.ts';
+import type { AgentContext, AgentReply, VoiceServices } from './pipeline/services.ts';
 import type { VoicePipeline } from './pipeline/voice-pipeline.ts';
-import { buildToolRegistry } from './tools/index.ts';
+import { buildToolRegistry, registerEchoControl, registerTimers } from './tools/index.ts';
 
 /**
  * Test doubles for the AI services. Every call is recorded; behaviour can be
@@ -43,12 +45,17 @@ export function fakeServices() {
     sttSettings: [] as Settings[],
     agentSettings: [] as Settings[],
     agentDevices: [] as (PromptDevice | null)[],
+    agentWhispered: [] as boolean[],
     agentHistory: [] as unknown[][],
     ttsSettings: [] as Settings[],
   };
   const services: VoiceServices & {
     sttResult: (pcm: Buffer) => Promise<string>;
-    agentResult: (text: string, onText?: (textSoFar: string) => void) => Promise<AgentReply>;
+    agentResult: (
+      text: string,
+      onText?: (textSoFar: string) => void,
+      context?: AgentContext,
+    ) => Promise<AgentReply>;
     ttsChunks: () => Buffer[];
     calls: typeof calls;
   } = {
@@ -71,11 +78,12 @@ export function fakeServices() {
         calls.agent.push(text);
         calls.agentSettings.push(context.settings);
         calls.agentDevices.push(context.device ?? null);
+        calls.agentWhispered.push(context.whispered === true);
         calls.agentHistory.push(context.session.history.map((item) => ({ ...item })));
         // Approximate the real agent: the conversation is replayed per speaker,
         // so a turn must only see its own session's history.
         context.session.history.push({ role: 'user', content: text });
-        return services.agentResult(text, onText);
+        return services.agentResult(text, onText, context);
       },
       reset: () => {},
     },
@@ -123,6 +131,7 @@ export function createTestRuntime({
   env = {},
   devices: deviceSpecs,
   linkTimeoutMs,
+  confirmTimeoutMs,
   production = false,
   discovery: discoverySpec,
   fetchImpl,
@@ -133,6 +142,8 @@ export function createTestRuntime({
   devices?: TestDevice[];
   /** Short adoption/secure link wait (the tests do not need 10 s). */
   linkTimeoutMs?: number;
+  /** Short state-confirmation wait for entity command tests. */
+  confirmTimeoutMs?: number;
   /** The manager's "this is a production install" signal (reply-address-missing). */
   production?: boolean;
   /** Tests only: replaces fetch for the setup wizard's OpenAI check. */
@@ -207,6 +218,8 @@ export function createTestRuntime({
   tools.addSource(new McpToolSource({ manager: mcp }));
   const replies = new ReplyAudioStore(config.reply.ttlMs);
   const sessions = new AgentSessions();
+  const exposures = new EntityExposureStore(createEntityExposuresRepository(db));
+  const timers = new TimerService();
   const devices = new DeviceManager({
     repository,
     settings,
@@ -218,7 +231,12 @@ export function createTestRuntime({
     tools,
     production,
     linkTimeoutMs,
+    confirmTimeoutMs,
+    exposures,
+    timers,
   });
+  registerEchoControl(tools, { devices, exposures });
+  registerTimers(tools, { devices });
   const discovery = new DiscoveryService({
     devices,
     repository: createDiscoveryRepository(db),
@@ -284,6 +302,8 @@ export function createTestRuntime({
     turns,
     replies,
     settings,
+    exposures,
+    timers,
     created,
     // Convenience for the single-Echo tests; absent only when no device was created.
     client: firstRuntime?.client as unknown as EsphomeClient,

@@ -5,8 +5,15 @@ import {
   deviceProbeSchema,
   deviceSettingsPatchSchema,
   deviceUpdateSchema,
+  dropInSchema,
+  echoEntityCommandSchema,
+  entityExposureSchema,
   type InstructionsDocument,
   isSecretSetting,
+  ringLedsSchema,
+  timerCommandSchema,
+  timerStartSchema,
+  wakeWordSetSchema,
 } from '@cortecho/shared';
 import { Hono } from 'hono';
 import { parseApiKey } from '../../esphome/noise.ts';
@@ -135,6 +142,10 @@ export function createDevicesRoutes(runtime: VoiceRuntime) {
           });
           if (!after) throw new AppError(404, 'NOT_FOUND', `No device #${id}.`);
           await manager.update(before, after);
+          // R10: the allow switch is a device permission, not a link change.
+          if (body.allowHomeAssistantActions !== undefined) {
+            return c.json(manager.setAllowHomeAssistantActions(id, body.allowHomeAssistantActions));
+          }
           return c.json(manager.status(after));
         } catch (error) {
           throw toAppError(error);
@@ -207,6 +218,113 @@ export function createDevicesRoutes(runtime: VoiceRuntime) {
         }
       })
 
+      // R9: the Echo's recent event entities, with their receipt times.
+      .get('/devices/:id/events', (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        return c.json(manager.eventsDocument(id));
+      })
+
+      // R11: Drop In on another Echo, by its Cortecho name (the manager sends
+      // the target's learned node name). The calling Echo's link must be keyed.
+      .post('/devices/:id/drop-in', validate('json', dropInSchema), (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const { target } = c.req.valid('json');
+        return c.json(manager.dropIn(id, target));
+      })
+
+      // R11: set the ring LED by LED while the per-LED feature is on.
+      .post('/devices/:id/ring-leds', validate('json', ringLedsSchema), (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const { colors } = c.req.valid('json');
+        return c.json(manager.setRingLeds(id, colors));
+      })
+
+      // R1: the Echo's entity list and latest states (from memory, never SQLite).
+      .get('/devices/:id/entities', (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        return c.json(manager.entitiesDocument(id));
+      })
+
+      // One explicit reveal of a secret entity (the Sendspin pairing token).
+      // Never cached and never logged; everything else is 404.
+      .get('/devices/:id/entities/:key/secret', (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const key = entityKey(c.req.param('key'));
+        const value = manager.revealEntitySecret(id, key);
+        if (value === null) throw new AppError(404, 'NOT_FOUND', 'That entity has no secret to reveal.');
+        c.header('Cache-Control', 'no-store');
+        return c.json({ value });
+      })
+
+      // R3-R6: one write to the Echo, over its existing link. The body is
+      // checked against the live entity and a stateful write waits for the
+      // Echo's reported state.
+      .post('/devices/:id/entities/:key/command', validate('json', echoEntityCommandSchema), async (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const key = entityKey(c.req.param('key'));
+        const body = c.req.valid('json');
+        return c.json({ entity: await manager.commandEntity(id, key, body) });
+      })
+
+      // R7: one owner's "Expose to voice" switch. The effective map rides on GET /entities.
+      .put('/devices/:id/exposures/:objectId', validate('json', entityExposureSchema), (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const { exposed } = c.req.valid('json');
+        return c.json(manager.setEntityExposure(id, c.req.param('objectId'), exposed));
+      })
+
+      // R2: the wake words the Echo offers and which ones listen now.
+      .get('/devices/:id/wake-word', (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        return c.json(manager.wakeWordDocument(id));
+      })
+
+      .put('/devices/:id/wake-word', validate('json', wakeWordSetSchema), async (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const { active } = c.req.valid('json');
+        return c.json(await manager.setWakeWord(id, active));
+      })
+
+      // R8: Assist timers. They live in this process's memory (a restart loses
+      // them), and every event goes to the Echo that owns them.
+      .get('/devices/:id/timers', (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        return c.json(manager.timerDocument(id));
+      })
+
+      .post('/devices/:id/timers', validate('json', timerStartSchema), (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        return c.json({ timer: manager.startTimer(id, c.req.valid('json')) });
+      })
+
+      // Before the :timerId route below: "stop-ringing" is not a timer id.
+      .post('/devices/:id/timers/stop-ringing', async (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        return c.json(await manager.stopTimerRinging(id));
+      })
+
+      .post('/devices/:id/timers/:timerId/command', validate('json', timerCommandSchema), (c) => {
+        const id = deviceId(c.req.param('id'));
+        deviceOr404(id);
+        const timerId = c.req.param('timerId');
+        if (timerId.length === 0 || timerId.length > 128) {
+          throw new AppError(404, 'NOT_FOUND', 'That timer is no longer running.');
+        }
+        return c.json({ timer: manager.timerCommand(id, timerId, c.req.valid('json')) });
+      })
+
       .get('/devices/:id/settings', (c) => {
         const id = deviceId(c.req.param('id'));
         deviceOr404(id);
@@ -258,6 +376,12 @@ function deviceId(raw: string | undefined): number {
   const id = Number(raw);
   if (!Number.isInteger(id) || id <= 0) throw new AppError(404, 'NOT_FOUND', 'No such device.');
   return id;
+}
+
+function entityKey(raw: string | undefined): number {
+  const key = Number(raw);
+  if (!Number.isInteger(key) || key < 0) throw new AppError(404, 'NOT_FOUND', 'No such entity.');
+  return key;
 }
 
 function toAppError(error: unknown): unknown {

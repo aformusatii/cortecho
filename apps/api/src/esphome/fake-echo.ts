@@ -1,5 +1,8 @@
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
+import type { EchoEntity } from '@cortecho/shared';
+import { decodeEntityCommand, type EntityCommand } from './entity-messages.ts';
+import { FakeEntities, type FakeEntityFeatures, HASSMIC_KEY } from './fake-echo-entities.ts';
 import {
   type ApiMessage,
   encodeNoiseFrame,
@@ -11,21 +14,33 @@ import {
 import {
   decodeAnnounceRequest,
   decodeGetTimeResponse,
+  decodeHomeAssistantState,
   decodeSubscribeVoiceAssistant,
   decodeVoiceAssistantEvent,
   decodeVoiceAssistantResponse,
+  decodeVoiceAssistantSetConfiguration,
+  decodeVoiceAssistantTimerEvent,
   encodeAnnounceFinished,
   encodeDeviceInfo,
   encodeEmpty,
   encodeHelloResponse,
+  encodeHomeAssistantAction,
+  encodeHomeAssistantStateRequest,
   encodeVoiceAssistantAudio,
+  encodeVoiceAssistantConfiguration,
   encodeVoiceAssistantRequest,
+  type HomeAssistantAction,
+  type HomeAssistantState,
   MSG,
   VA_EVENT,
   VA_EVENT_NAMES,
   VA_FEATURE,
   VA_REQUEST_FLAG,
+  VA_TIMER_EVENT,
   type VaEventData,
+  type VoiceAssistantConfiguration,
+  type VoiceAssistantTimerEvent,
+  type WakeWordInfo,
 } from './messages.ts';
 import { NoiseResponder } from './noise.ts';
 import { ProtoMessage, ProtoWriter } from './protobuf.ts';
@@ -117,6 +132,30 @@ export type FakeEchoOptions = {
   loseSetKeyResponses?: number;
   /** With `loseSetKeyResponses`: store the key before dropping (the realistic case). */
   storeKeyWhenLost?: boolean;
+  /** The wake words this Echo offers (defaults: Computer, Alexa, Echo). */
+  wakeWords?: WakeWordInfo[];
+  /** The ids listening now (default: Computer). */
+  activeWakeWords?: string[];
+  /** How many may listen at once (default 2, hassmic's CORE_WAKE_ACTIVE_MAX). */
+  maxActiveWakeWords?: number;
+  /** false = list no entities (for the empty-UI test); default true. */
+  realisticEntities?: boolean;
+  /** hassmic's feature gates for the entities it lists only when they are on (default: all off). */
+  features?: FakeEntityFeatures;
+  /** The firmware entity's versions and notes (defaults: up to date at 2026.11.08). */
+  updateCurrentVersion?: string;
+  updateLatestVersion?: string;
+  updateTitle?: string;
+  updateSummary?: string;
+  updateReleaseUrl?: string;
+  /** How long a simulated firmware install takes (default 400 ms). */
+  updateInstallMs?: number;
+  /** How long the Echo refuses connections after a restart (default 250 ms). */
+  rebootMs?: number;
+  /** Test-only extra entities (e.g. a select, which current hassmic does not list). */
+  extraEntities?: EchoEntity[];
+  /** Entity keys whose commands are accepted but never answered (confirmation tests). */
+  ignoreCommands?: number[];
 };
 
 export type ReceivedEvent = { type: string; data: VaEventData };
@@ -139,6 +178,18 @@ type FakeEchoEvents = {
 
 export type EchoState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
+type RunningTimer = {
+  id: string;
+  name: string;
+  totalSeconds: number;
+  remainingSeconds: number;
+  active: boolean;
+  /** Epoch ms it ends at while active; null while paused. */
+  endsAt: number | null;
+};
+
+type RingingTimer = { id: string; name: string; totalSeconds: number };
+
 const MIC_RATE = 16_000;
 const MIC_CHUNK_BYTES = 4096; // hassmic's audio(): 4096-byte pieces
 const LEAD_IN_MS = 800; // hassmic's LEAD_IN_MS
@@ -154,6 +205,13 @@ const PIPELINE_TIMEOUT_MS = 30_000; // hassmic's PIPELINE_TIMEOUT, per state
 const TIME_ASK_MS = 6 * 3600 * 1000; // hassmic's TIME_ASK_MS
 const TIMEOUT_TICK_MS = 25;
 const ZERO_PSK = Buffer.alloc(32);
+
+/** The simulator's wake words: enough to switch and to exercise Wake word 2. */
+export const DEFAULT_WAKE_WORDS: WakeWordInfo[] = [
+  { id: 'computer_en', wakeWord: 'Computer', languages: ['en'] },
+  { id: 'alexa_en', wakeWord: 'Alexa', languages: ['en'] },
+  { id: 'echo_en', wakeWord: 'Echo', languages: ['en'] },
+];
 
 /** hassmic's stop words (core_transcript), lower-cased. */
 const STOP_WORDS = [
@@ -173,12 +231,41 @@ type Connection = {
   socket: net.Socket;
   codec: MessageCodec | null;
   keyed: boolean;
+  /** R10: subscribed to Home Assistant actions (34) / state requests (38). */
+  actions: boolean;
+  haStates: boolean;
 };
 
 export class FakeEcho extends EventEmitter<FakeEchoEvents> {
   private server: net.Server | null = null;
   private readonly connections = new Set<Connection>();
   private va: Connection | null = null;
+  /** Connections that subscribed to states (hassmic sends states only to them). */
+  private readonly stateClients = new Set<Connection>();
+  /** The simulator's entity catalogue and latest states. */
+  readonly entities: FakeEntities;
+  /** Every VoiceAssistantSetConfiguration id list the app sent, in order. */
+  readonly wakeWordSetRequests: string[][] = [];
+  /** R8: every timer event the app sent, in order. */
+  readonly timerEvents: VoiceAssistantTimerEvent[] = [];
+  /** hassmic's running-timer table (core_timer_running): at most 8. */
+  private readonly runningTimers = new Map<string, RunningTimer>();
+  /** hassmic's ringing list (core_timer_finished): at most 4, oldest out. */
+  private ringingTimers: RingingTimer[] = [];
+  private wakeWords: WakeWordInfo[];
+  private activeWakeWords: string[];
+  private maxActiveWakeWords: number;
+  private readonly realisticEntities: boolean;
+  private updateCurrentVersion: string;
+  private updateLatestVersion: string;
+  private updateTitle: string;
+  private updateSummary: string;
+  private updateReleaseUrl: string;
+  private readonly ignoreCommands: Set<number>;
+  /** While a simulated reboot/factory reset runs, new connections are refused. */
+  private rebootingUntil = 0;
+  /** Delayed simulator work (firmware progress and its reboot); cleared on reset/stop. */
+  private readonly pendingTimers = new Set<NodeJS.Timeout>();
   private readonly options: Required<
     Omit<
       FakeEchoOptions,
@@ -222,6 +309,11 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
   readonly announcements: { mediaId: string; text: string; success: boolean }[] = [];
   /** hassmic-style log lines, in order (F23). */
   readonly echoLog: string[] = [];
+  /** R10: what the app answered to our state requests (entity id and state), in order. */
+  readonly homeAssistantStates: HomeAssistantState[] = [];
+  /** R10: has any connection subscribed to actions (34) / state requests (38)? */
+  haActionsSubscribed = false;
+  haStatesSubscribed = false;
   /** VA events that arrived for a run after it was aborted (hassmic drops them; should stay 0). */
   eventsAfterAbort = 0;
   /** Error sounds played (any ERROR code but the quiet ones, or a refused run). */
@@ -300,8 +392,45 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
         VA_FEATURE.START_CONVERSATION,
       loseSetKeyResponses: 0,
       storeKeyWhenLost: false,
+      wakeWords: [],
+      activeWakeWords: [],
+      maxActiveWakeWords: 2,
+      realisticEntities: true,
+      features: {},
+      updateCurrentVersion: '2026.11.08',
+      updateLatestVersion: '2026.11.08',
+      updateTitle: 'hassmic',
+      updateSummary: 'Up to date',
+      updateReleaseUrl: '',
+      updateInstallMs: 400,
+      rebootMs: 250,
+      extraEntities: [],
+      ignoreCommands: [],
       ...options,
     };
+    this.wakeWords = this.options.wakeWords.length ? this.options.wakeWords : DEFAULT_WAKE_WORDS;
+    this.activeWakeWords = this.options.activeWakeWords.length
+      ? this.options.activeWakeWords
+      : ['computer_en'];
+    this.maxActiveWakeWords = this.options.maxActiveWakeWords;
+    this.realisticEntities = this.options.realisticEntities;
+    this.updateCurrentVersion = this.options.updateCurrentVersion;
+    this.updateLatestVersion = this.options.updateLatestVersion;
+    this.updateTitle = this.options.updateTitle;
+    this.updateSummary = this.options.updateSummary;
+    this.updateReleaseUrl = this.options.updateReleaseUrl;
+    this.ignoreCommands = new Set(this.options.ignoreCommands);
+    this.entities = new FakeEntities({
+      update: {
+        currentVersion: this.updateCurrentVersion,
+        latestVersion: this.updateLatestVersion,
+        title: this.updateTitle,
+        summary: this.updateSummary,
+        releaseUrl: this.updateReleaseUrl,
+      },
+      features: this.options.features,
+      extra: this.options.extraEntities,
+    });
     this.fetchAudio = this.options.fetchAudio;
     this.followUpAudio = this.options.followUpAudio;
     this.endOfRequest = this.options.endOfRequest;
@@ -321,6 +450,304 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
     this.options.apiKey = key;
   }
 
+  /** The e2e control server's knobs: a different wake word set and a reset. */
+  setWakeWords(words: WakeWordInfo[], active: string[], maxActive = this.maxActiveWakeWords): void {
+    this.wakeWords = words;
+    this.activeWakeWords = active;
+    this.maxActiveWakeWords = maxActive;
+  }
+
+  resetWakeWords(): void {
+    this.wakeWords = DEFAULT_WAKE_WORDS;
+    this.activeWakeWords = ['computer_en'];
+    this.maxActiveWakeWords = 2;
+  }
+
+  resetEntityStates(): void {
+    // A reset is a clean slate: an install's progress and the reboot it
+    // scheduled must not fire into the next scenario and drop its link.
+    this.clearPendingTimers();
+    this.rebootingUntil = 0;
+    this.entities.reset();
+    this.runningTimers.clear();
+    this.ringingTimers = [];
+    // Keep a scenario's firmware configuration after the reset.
+    this.entities.setUpdateState({
+      inProgress: false,
+      hasProgress: false,
+      progress: 0,
+      currentVersion: this.updateCurrentVersion,
+      latestVersion: this.updateLatestVersion,
+      title: this.updateTitle,
+      releaseSummary: this.updateSummary,
+      releaseUrl: this.updateReleaseUrl,
+    });
+  }
+
+  /** The e2e control server's knob for firmware scenarios. */
+  setUpdateConfig(input: {
+    currentVersion?: string;
+    latestVersion?: string;
+    title?: string;
+    summary?: string;
+    releaseUrl?: string;
+  }): boolean {
+    if (input.currentVersion !== undefined) this.updateCurrentVersion = input.currentVersion;
+    if (input.latestVersion !== undefined) this.updateLatestVersion = input.latestVersion;
+    if (input.title !== undefined) this.updateTitle = input.title;
+    if (input.summary !== undefined) this.updateSummary = input.summary;
+    if (input.releaseUrl !== undefined) this.updateReleaseUrl = input.releaseUrl;
+    const entity = this.entities.updateEntity();
+    if (!entity?.state) return false;
+    entity.state = {
+      ...entity.state,
+      currentVersion: this.updateCurrentVersion,
+      latestVersion: this.updateLatestVersion,
+      title: this.updateTitle,
+      releaseSummary: this.updateSummary,
+      releaseUrl: this.updateReleaseUrl,
+    };
+    this.broadcastEntity(entity);
+    return true;
+  }
+
+  /** hassmic's "restart": the link drops and comes back a moment later. */
+  private reboot(): void {
+    this.rebootingUntil = Date.now() + this.options.rebootMs;
+    this.dropConnection();
+  }
+
+  /**
+   * hassmic's update thread: a check reports the configured newest build; an
+   * install moves through progress steps and restarts the Echo when done.
+   */
+  private handleUpdateCommand(command: Extract<EntityCommand, { type: 'update' }>): EchoEntity[] {
+    const entity = this.entities.updateEntity();
+    if (!entity?.state) return [];
+    if (command.action === 'check') {
+      entity.state = {
+        ...entity.state,
+        latestVersion: this.updateLatestVersion,
+        title: this.updateTitle,
+        releaseSummary: this.updateSummary,
+        releaseUrl: this.updateReleaseUrl,
+      };
+      return [entity];
+    }
+    const latest = this.updateLatestVersion;
+    if (entity.state.inProgress || entity.state.currentVersion === latest) return [];
+    const progressSteps = [0, 25, 50, 75, 100];
+    const stepMs = Math.max(20, Math.round(this.options.updateInstallMs / progressSteps.length));
+    entity.state = { ...entity.state, inProgress: true, hasProgress: true, progress: 0 };
+    let index = 0;
+    const tick = () => {
+      const progress = progressSteps[index] ?? 100;
+      const current = this.entities.updateEntity();
+      if (!current?.state) return;
+      index += 1;
+      if (progress < 100) {
+        current.state = { ...current.state, inProgress: true, hasProgress: true, progress };
+        this.broadcastEntity(current);
+        setTimeout(tick, stepMs);
+        return;
+      }
+      current.state = {
+        ...current.state,
+        inProgress: false,
+        hasProgress: false,
+        progress: 100,
+        currentVersion: latest,
+        latestVersion: latest,
+      };
+      this.broadcastEntity(current);
+      // Root restarts hassmic after the install, as it does for a push.
+      this.later(() => this.reboot(), stepMs);
+    };
+    this.later(tick, stepMs);
+    return [entity];
+  }
+
+  /** setTimeout work that a reset or stop cancels (firmware progress, its reboot). */
+  private later(fn: () => void, ms: number): void {
+    const timer = setTimeout(() => {
+      this.pendingTimers.delete(timer);
+      fn();
+    }, ms);
+    this.pendingTimers.add(timer);
+  }
+
+  private clearPendingTimers(): void {
+    for (const timer of this.pendingTimers) clearTimeout(timer);
+    this.pendingTimers.clear();
+  }
+
+  private broadcastEntity(entity: EchoEntity): void {
+    for (const message of this.entities.stateMessages([entity])) this.broadcastState(message);
+  }
+
+  /** Change one state and tell every state subscriber, as hassmic does. */
+  setEntityValue(objectId: string, value: boolean | number | string): boolean {
+    const entity = this.entities.setByObjectId(objectId, value);
+    if (!entity) return false;
+    for (const message of this.entities.stateMessages([entity])) this.broadcastState(message);
+    return true;
+  }
+
+  /** R9: one event occurrence (button, wake word, sound, Drop In result). */
+  emitEvent(objectId: string, eventType: string): boolean {
+    const entity = this.entities.setByObjectId(objectId, eventType);
+    if (entity?.type !== 'event') return false;
+    for (const message of this.entities.stateMessages([entity])) this.broadcastState(message);
+    return true;
+  }
+
+  /**
+   * R10: hassmic asks its client (Home Assistant) to run an action, e.g.
+   * `assist_satellite.announce` or `esphome.<node>_arbitration_key`. Only a
+   * connection that subscribed (34) receives it, as in hassmic.
+   */
+  sendHomeAssistantAction(action: Partial<HomeAssistantAction>): boolean {
+    const payload = encodeHomeAssistantAction(action);
+    let sent = false;
+    for (const conn of this.connections) {
+      if (!conn.actions || conn.socket.destroyed) continue;
+      this.sendTo(conn, MSG.HOMEASSISTANT_ACTION_REQUEST, payload);
+      sent = true;
+    }
+    return sent;
+  }
+
+  /** R10: `arb_request` — ask for one state once; only a keyed subscriber gets an answer. */
+  requestHomeAssistantState(entityId: string): boolean {
+    let sent = false;
+    for (const conn of this.connections) {
+      if (!conn.haStates || !conn.keyed || conn.socket.destroyed) continue;
+      this.sendTo(
+        conn,
+        MSG.SUBSCRIBE_HOMEASSISTANT_STATE_RESPONSE,
+        encodeHomeAssistantStateRequest({ entityId, once: true }),
+      );
+      sent = true;
+    }
+    return sent;
+  }
+
+  /**
+   * R10: report our arbitration tag as scanned. An event, which Home Assistant
+   * fires for any adopted device, but hassmic sends it only over the keyed
+   * link (`arb_scan`: actions && keyed).
+   */
+  scanTag(tagId: string): boolean {
+    const payload = encodeHomeAssistantAction({
+      service: 'esphome.tag_scanned',
+      data: { tag_id: tagId },
+      isEvent: true,
+    });
+    let sent = false;
+    for (const conn of this.connections) {
+      if (!conn.actions || !conn.keyed || conn.socket.destroyed) continue;
+      this.sendTo(conn, MSG.HOMEASSISTANT_ACTION_REQUEST, payload);
+      sent = true;
+    }
+    return sent;
+  }
+
+  // -------------------------------------------------------------------------
+  // R8: Assist timers. hassmic keeps the running table and the ring; the app
+  // owns the timers and sends the events. The entity states below are the ones
+  // hassmic republishes on every change (proto_esphome.c timers_changed).
+  // -------------------------------------------------------------------------
+
+  private onTimerEvent(event: VoiceAssistantTimerEvent): void {
+    this.timerEvents.push(event);
+    switch (event.type) {
+      case VA_TIMER_EVENT.STARTED:
+      case VA_TIMER_EVENT.UPDATED: {
+        if (!this.runningTimers.has(event.id) && this.runningTimers.size >= 8) {
+          // core_timer_running: the oldest paused one goes first, else the oldest.
+          const paused = [...this.runningTimers.entries()].find(([, timer]) => !timer.active);
+          const victim = paused?.[0] ?? this.runningTimers.keys().next().value;
+          if (victim !== undefined) this.runningTimers.delete(victim);
+        }
+        this.runningTimers.set(event.id, {
+          id: event.id,
+          name: event.name,
+          totalSeconds: event.totalSeconds,
+          remainingSeconds: event.remainingSeconds,
+          active: event.active,
+          endsAt: event.active ? Date.now() + event.remainingSeconds * 1000 : null,
+        });
+        break;
+      }
+      case VA_TIMER_EVENT.CANCELLED:
+        this.runningTimers.delete(event.id);
+        this.ringingTimers = this.ringingTimers.filter((timer) => timer.id !== event.id);
+        break;
+      case VA_TIMER_EVENT.FINISHED:
+        this.runningTimers.delete(event.id);
+        this.addRinging(event);
+        break;
+    }
+    this.publishTimerEntities();
+  }
+
+  /** core_timer_finished: up to 4 rings by id, the oldest out. */
+  private addRinging(event: VoiceAssistantTimerEvent): void {
+    const ringing: RingingTimer = {
+      id: event.id,
+      name: event.name,
+      totalSeconds: event.totalSeconds,
+    };
+    const index = this.ringingTimers.findIndex((timer) => timer.id === event.id);
+    if (index >= 0) {
+      this.ringingTimers[index] = ringing;
+      return;
+    }
+    if (this.ringingTimers.length >= 4) this.ringingTimers.shift();
+    this.ringingTimers.push(ringing);
+  }
+
+  /** `end_drop_in`: the call, a ringing one or one going out ends. */
+  private endDropIn(): void {
+    this.log('drop in: ended');
+    for (const [objectId, state] of [
+      ['drop_in', 'idle'],
+      ['drop_in_with', ''],
+    ] as const) {
+      const entity = this.entities.setTextState(objectId, state);
+      if (entity) this.broadcastEntity(entity);
+    }
+  }
+
+  /** core_alarm_stop: the button, the media player's stop or a stop word. */
+  private clearTimerRing(): void {
+    if (this.ringingTimers.length === 0) return;
+    this.ringingTimers = [];
+    this.log('alarm: off');
+    this.publishTimerEntities();
+  }
+
+  private publishTimerEntities(): void {
+    this.timerEntity('timer_ringing', this.ringingTimers.length > 0);
+    this.timerEntity(
+      'ringing_timers',
+      this.ringingTimers.map((timer) => timer.name || timerLengthLabel(timer.totalSeconds)).join(', '),
+    );
+    let next: RunningTimer | null = null;
+    for (const timer of this.runningTimers.values()) {
+      if (!timer.active || timer.endsAt === null) continue;
+      if (!next || (next.endsAt !== null && timer.endsAt < next.endsAt)) next = timer;
+    }
+    this.timerEntity('next_timer', next === null ? '' : new Date(next.endsAt as number).toISOString());
+    this.timerEntity('next_timer_name', next?.name ?? '');
+    this.timerEntity('next_timer_length', next === null ? null : next.totalSeconds);
+  }
+
+  private timerEntity(objectId: string, value: boolean | number | string | null): void {
+    const entity = this.entities.setNullableState(objectId, value);
+    if (entity) this.broadcastEntity(entity);
+  }
+
   start(): Promise<number> {
     return new Promise((resolve) => {
       const server = net.createServer((socket) => this.onConnection(socket));
@@ -334,6 +761,7 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
   }
 
   async stop(): Promise<void> {
+    this.clearPendingTimers();
     if (this.timeoutTimer) {
       clearInterval(this.timeoutTimer);
       this.timeoutTimer = null;
@@ -349,6 +777,11 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
 
   get isSubscribed(): boolean {
     return this.va !== null && !this.va.socket.destroyed;
+  }
+
+  /** R8: a finished timer is ringing until something stops it. */
+  get timerRinging(): boolean {
+    return this.ringingTimers.length > 0;
   }
 
   /** Connections open right now (the tests assert the app never holds two). */
@@ -372,6 +805,9 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
     this.runs = 0;
     this.timedOut = false;
     this.aborted = false;
+    this.wakeWordSetRequests.length = 0;
+    this.timerEvents.length = 0;
+    this.homeAssistantStates.length = 0;
   }
 
   /** Waits for the first VA event of `type` at or after index `from`. */
@@ -599,17 +1035,22 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
   }
 
   private onConnection(socket: net.Socket): void {
+    if (Date.now() < this.rebootingUntil) {
+      socket.destroy(); // the Echo is rebooting
+      return;
+    }
     if (this.connections.size >= this.options.maxClients) {
       socket.destroy(); // hassmic: MAX_CLIENTS
       return;
     }
-    const conn: Connection = { socket, codec: null, keyed: false };
+    const conn: Connection = { socket, codec: null, keyed: false, actions: false, haStates: false };
     this.connections.add(conn);
     this.connectionsAccepted += 1;
     this.maxOpenConnections = Math.max(this.maxOpenConnections, this.connections.size);
     socket.on('error', () => {});
     socket.on('close', () => {
       this.connections.delete(conn);
+      this.stateClients.delete(conn);
       if (this.va === conn) {
         // The voice assistant's client left: pipelines end.
         this.va = null;
@@ -717,11 +1158,18 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
         );
         return;
       case MSG.LIST_ENTITIES_REQUEST:
-        // hassmic answers with a media player entity + settings entities; the
-        // app never subscribes to states, so a bare "done" is enough here.
+        if (this.realisticEntities) {
+          for (const message of this.entities.listMessages())
+            this.sendTo(conn, message.type, message.payload);
+        }
         this.sendTo(conn, MSG.LIST_ENTITIES_DONE, encodeEmpty());
         return;
       case MSG.SUBSCRIBE_STATES:
+        this.stateClients.add(conn);
+        if (this.realisticEntities) {
+          for (const message of this.entities.stateMessages())
+            this.sendTo(conn, message.type, message.payload);
+        }
         this.askTime(true);
         return;
       case MSG.PING_REQUEST:
@@ -735,6 +1183,21 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
       case MSG.DISCONNECT_REQUEST:
         this.sendTo(conn, MSG.DISCONNECT_RESPONSE, encodeEmpty());
         conn.socket.end();
+        return;
+      case MSG.SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST:
+        conn.actions = true;
+        this.haActionsSubscribed = true;
+        this.log('home assistant: actions subscribed');
+        return;
+      case MSG.SUBSCRIBE_HOMEASSISTANT_STATES_REQUEST:
+        conn.haStates = true;
+        this.haStatesSubscribed = true;
+        this.log('home assistant: states subscribed');
+        return;
+      case MSG.HOMEASSISTANT_STATE_RESPONSE:
+        // hassmic takes an answer only from a client holding the device key
+        // (`handle` HA_STATE: `!clients[c].keyed` breaks).
+        if (conn.keyed) this.homeAssistantStates.push(decodeHomeAssistantState(payload));
         return;
       case MSG.SUBSCRIBE_VOICE_ASSISTANT_REQUEST: {
         const { subscribe } = decodeSubscribeVoiceAssistant(payload);
@@ -762,6 +1225,93 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
       case MSG.VOICE_ASSISTANT_ANNOUNCE_REQUEST:
         void this.onAnnounce(conn, decodeAnnounceRequest(payload));
         return;
+      case MSG.VOICE_ASSISTANT_TIMER_EVENT_RESPONSE:
+        this.onTimerEvent(decodeVoiceAssistantTimerEvent(payload));
+        return;
+      case MSG.VOICE_ASSISTANT_CONFIGURATION_REQUEST: {
+        const config: VoiceAssistantConfiguration = {
+          available: this.wakeWords,
+          active: this.activeWakeWords,
+          maxActive: this.maxActiveWakeWords,
+        };
+        this.sendTo(
+          conn,
+          MSG.VOICE_ASSISTANT_CONFIGURATION_RESPONSE,
+          encodeVoiceAssistantConfiguration(config),
+        );
+        return;
+      }
+      case MSG.VOICE_ASSISTANT_SET_CONFIGURATION: {
+        const requested = decodeVoiceAssistantSetConfiguration(payload);
+        this.wakeWordSetRequests.push(requested);
+        if (requested.length === 0) {
+          this.log('wake word: empty configuration ignored');
+          return;
+        }
+        const known = new Set(this.wakeWords.map((word) => word.id));
+        const picked: string[] = [];
+        for (const id of requested) {
+          if (!known.has(id)) this.log(`wake word: unknown "${id}", ignored`);
+          else if (!picked.includes(id) && picked.length < 2) picked.push(id);
+        }
+        if (picked.length > 0) this.activeWakeWords = picked;
+        return;
+      }
+      case MSG.SWITCH_COMMAND:
+      case MSG.NUMBER_COMMAND:
+      case MSG.SELECT_COMMAND:
+      case MSG.BUTTON_COMMAND:
+      case MSG.LIGHT_COMMAND:
+      case MSG.MEDIA_PLAYER_COMMAND:
+      case MSG.UPDATE_COMMAND:
+      case MSG.EXECUTE_SERVICE: {
+        const command = decodeEntityCommand(type, payload);
+        if (!command || this.ignoreCommands.has(command.key)) return;
+        if (command.type === 'update') {
+          // hassmic installs only over the keyed link (UpdateCommand).
+          if (command.action === 'install' && !conn.keyed) {
+            this.log('update: install refused, the request did not come over the keyed connection');
+            return;
+          }
+          for (const entity of this.handleUpdateCommand(command)) this.broadcastEntity(entity);
+          return;
+        }
+        if (
+          command.type === 'service' &&
+          (command.key === HASSMIC_KEY.DROPIN_SERVICE || command.key === HASSMIC_KEY.ARB_SERVICE)
+        ) {
+          // Drop In and the arbitration key are sent only over the keyed link
+          // (EXECUTE_SERVICE in proto_esphome.c).
+          if (!conn.keyed) {
+            this.log(`service ${command.key} refused, the request did not come over the keyed connection`);
+            return;
+          }
+        }
+        if (command.type === 'button') {
+          this.entities.buttonPresses.push(command.key);
+          if (command.key === HASSMIC_KEY.RESTART) this.reboot();
+          else if (command.key === HASSMIC_KEY.RESET) {
+            // core_reset: root forgets state/ and the Wi-Fi networks, then OOBE.
+            this.options.apiKey = null;
+            this.resetEntityStates();
+            this.resetWakeWords();
+            this.reboot();
+          } else if (command.key === HASSMIC_KEY.TIMER_STOP) {
+            this.clearTimerRing();
+          } else if (command.key === HASSMIC_KEY.DROPIN_END) {
+            this.endDropIn();
+          }
+          return;
+        }
+        // hassmic's on_mp_command: the media player's stop also ends a ring.
+        if (command.type === 'media_player' && command.command === 'stop') this.clearTimerRing();
+        for (const entity of this.entities.applyCommand(command)) this.broadcastEntity(entity);
+        // R11: a call this Echo made reports its result as an event, as hassmic does.
+        if (command.type === 'service' && command.key === HASSMIC_KEY.DROPIN_SERVICE) {
+          this.emitEvent('drop_in_result', 'connected');
+        }
+        return;
+      }
       case MSG.NOISE_ENCRYPTION_SET_KEY_REQUEST: {
         // Only over an encrypted link (zero PSK while no key is set), like hassmic.
         this.setKeyRequests += 1;
@@ -784,6 +1334,10 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
         return;
       }
     }
+  }
+
+  private broadcastState(message: { type: number; payload: Buffer }): void {
+    for (const conn of this.stateClients) this.sendTo(conn, message.type, message.payload);
   }
 
   private defaultFriendlyName(): string {
@@ -823,7 +1377,8 @@ export class FakeEcho extends EventEmitter<FakeEchoEvents> {
           const text = data.text ?? data.message ?? '';
           this.log(`transcript: ${text}`);
           if (this.isStopWord(text)) {
-            // core_transcript: a stop word cancels the run, nothing plays.
+            // core_transcript: a stop word stops a ring and cancels the run.
+            this.clearTimerRing();
             this.log('stop: pipeline dropped');
             this.cancel();
             break;
@@ -1004,6 +1559,16 @@ function normalize(text: string): string {
     out += char.toLowerCase();
   }
   return out;
+}
+
+/** hassmic's name for an unnamed ringing timer (core_timer_finished). */
+function timerLengthLabel(total: number): string {
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (total % 60 || total === 0) return `${total} s`;
+  if (hours > 0 && minutes > 0) return `${hours} h ${minutes} min`;
+  if (hours > 0) return `${hours} h`;
+  return `${minutes} min`;
 }
 
 /** "aabbccddeeff": the MAC without colons, lower-cased (the Noise server hello). */
