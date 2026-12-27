@@ -1,6 +1,6 @@
 # Echo setup
 
-Cortecho does not modify the Echo. It is a voice assistant client for
+Cortecho installs nothing on the Echo. It is a voice assistant client for
 [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist), whose
 `hassmic` daemon runs on a rooted Echo and exposes the ESPHome native API.
 
@@ -66,8 +66,9 @@ Consequences of a keyed link:
   `encryption-required` or `invalid-key` on the status page, with a **Fix**
   action that opens the "already secured" step.
 - The clock is set **only** over the keyed link.
-- Device-admin messages (update install, adb switch, reset buttons) are never
-  sent by Cortecho.
+- Firmware can be installed from the Echo's page; hassmic accepts an install only
+  over the keyed link. Restart, factory reset and firmware installs are sent only
+  after you confirm them. Cortecho never touches the adb switch.
 
 To remove a key, delete `/data/local/hassmic/state/api_key` on the Echo and
 restart hassmic (`stop hassmic; start hassmic`), then use **Forget the key in
@@ -90,9 +91,11 @@ keeps running; this is not an error.
 
 The firmware's wake word is "Alexa". The Echo's own settings page
 (`http://<echo-ip>:28931`) can install Amazon's wake-word models, including
-"Computer". In ESPHome mode, Home Assistant is normally the one that selects
-the wake word; without it, write the chosen model to
-`/data/local/hassmic/state/wake_word` and restart hassmic:
+"Computer". Then choose the wake word, and a second one if you want it, on the
+Echo's page in Cortecho. hassmic saves the choice and switches without a restart.
+
+If you cannot use the page, write the chosen model to
+`/data/local/hassmic/state/wake_word` on the Echo and restart hassmic:
 
 ```bash
 echo computer-en-US > /data/local/hassmic/state/wake_word

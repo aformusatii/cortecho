@@ -569,13 +569,13 @@ function architecture(t) {
       .join('');
   p.push(card(t, sx, 168, sw, 196));
   p.push(cloudIcon(sx + 30, 199, 1.15, ACCENT.cloud));
-  p.push(text(sx + 64, 198, 'OpenAI API', { size: 16, weight: 700, fill: t.text }));
-  p.push(text(sx + 64, 215, 'or any compatible server', { size: 11.5, fill: t.muted }));
+  p.push(text(sx + 64, 198, 'AI services', { size: 16, weight: 700, fill: t.text }));
+  p.push(text(sx + 64, 215, 'OpenAI, or a compatible server', { size: 11.5, fill: t.muted }));
   p.push(
     serviceRows(240, [
-      ['STT', ACCENT.cloud, 'speech to text'],
-      ['LLM', ACCENT.cloud, 'agent, tool calls'],
-      ['TTS', ACCENT.cloud, 'natural voice'],
+      ['STT', ACCENT.cloud, 'OpenAI or ElevenLabs'],
+      ['LLM', ACCENT.cloud, 'OpenAI: agent, tools'],
+      ['TTS', ACCENT.cloud, 'OpenAI or ElevenLabs'],
     ]),
   );
   p.push(card(t, sx, 384, sw, 214));
@@ -625,7 +625,7 @@ function architecture(t) {
       'running hassmic from echo-dot-assist, without the Amazon cloud) streams the audio over the encrypted ' +
       'ESPHome API to Cortecho, a Docker container on the same network. Cortecho listens for the end of ' +
       'speech, transcribes, runs an agent with tools and MCP connectors, turns the answer into speech ' +
-      'with an OpenAI-compatible API, and the Echo downloads the reply audio over HTTP and plays it. ' +
+      'with OpenAI or ElevenLabs, and the Echo downloads the reply audio over HTTP and plays it. ' +
       'A web UI and an HTTP API manage it; one Cortecho serves every Echo in the house.',
     p.join('\n'),
   );
@@ -933,7 +933,7 @@ function sequence(t) {
     ['you', 'You', 'in the room'],
     ['echo', 'Echo Dot', 'hassmic, ESPHome server'],
     ['cortecho', 'Cortecho', 'voice assistant client'],
-    ['openai', 'OpenAI API', 'STT · agent · TTS'],
+    ['openai', 'AI services', 'OpenAI, ElevenLabs'],
     ['tools', 'Tools & MCP', 'Calendar, Gmail, HA…'],
   ];
   const head = heads
@@ -993,7 +993,7 @@ function sequence(t) {
     W,
     H,
     'One voice turn, step by step',
-    'Sequence diagram of one Cortecho voice turn between you, the Echo Dot, Cortecho, the OpenAI API ' +
+    'Sequence diagram of one Cortecho voice turn between you, the Echo Dot, Cortecho, the AI services ' +
       'and tools. Connect: Noise handshake, subscribe to the voice assistant, time sync. Listen: the wake ' +
       'word starts a run, the Echo streams 16 kHz audio until Cortecho’s VAD hears 800 ms of silence. ' +
       'Think: transcription, agent turn, an MCP tool call, the answer streamed. Speak: text to speech from ' +
