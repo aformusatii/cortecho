@@ -1,0 +1,90 @@
+# Monthly dependency updates. Grouped minor/patch PRs keep the noise down;
+# majors stay individual so they can be reviewed and tested on their own.
+# Security updates are not grouped and open immediately as they are found.
+# No auto-merge: every PR still goes through the required checks.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    # Titles must pass pr-title and follow the release rules: runtime/security
+    # fix(deps) cuts a patch release, dev-only chore(deps) does not. Spelled out
+    # in the prefixes because include: scope would yield chore(deps-dev).
+    commit-message:
+      prefix: "fix(deps)"
+      prefix-development: "chore(deps)"
+    open-pull-requests-limit: 5
+    groups:
+      runtime-minor-patch:
+        applies-to: version-updates
+        dependency-type: production
+        update-types:
+          - "minor"
+          - "patch"
+        patterns:
+          - "*"
+      dev-minor-patch:
+        applies-to: version-updates
+        dependency-type: development
+        update-types:
+          - "minor"
+          - "patch"
+        patterns:
+          - "*"
+    ignore:
+      # Three pins move together by hand: @playwright/test, the runner's
+      # package.json and the Playwright runner image.
+      - dependency-name: "@playwright/test"
+      # Stay on the runtime's Node major until the runtime moves.
+      - dependency-name: "@types/node"
+        update-types:
+          - "version-update:semver-major"
+    # onboarding/*/package.json are not workspaces and have no lockfiles, so
+    # Dependabot's npm ecosystem cannot manage them.
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    commit-message:
+      prefix: "ci"
+    open-pull-requests-limit: 3
+    groups:
+      actions-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+        patterns:
+          - "*"
+
+  - package-ecosystem: "docker"
+    directories:
+      - "/"
+      - "/onboarding/echo-sim"
+      - "/onboarding/openai-gw"
+      - "/onboarding/runner"
+    schedule:
+      interval: "monthly"
+    commit-message:
+      prefix: "fix(deps)"
+    open-pull-requests-limit: 3
+    groups:
+      docker-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+        patterns:
+          - "*"
+        # Keep node:24-slim in step across all Dockerfiles.
+        group-by: dependency-name
+    ignore:
+      # Node image majors are a coordinated change with the workflows and
+      # @types/node, done by hand.
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
+      # The Playwright image moves together with @playwright/test by hand.
+      - dependency-name: "mcr.microsoft.com/playwright"
