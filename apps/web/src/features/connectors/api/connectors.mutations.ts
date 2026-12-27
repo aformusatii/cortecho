@@ -1,4 +1,5 @@
 import type {
+  McpConnectionTestResult,
   McpOauthStartResponse,
   McpServerCreate,
   McpServerDetail,
@@ -56,6 +57,13 @@ export function useReconnectConnector() {
     mutationFn: (id: number) =>
       apiRequest<McpServerDetail>(`/api/mcp/servers/${id}/reconnect`, { method: 'POST' }),
     onSettled: (_data, _error, id) => invalidateConnectors(queryClient, id),
+  });
+}
+
+export function useTestConnector() {
+  return useMutation({
+    mutationFn: (id: number) =>
+      apiRequest<McpConnectionTestResult>(`/api/mcp/servers/${id}/test`, { method: 'POST' }),
   });
 }
 

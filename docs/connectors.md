@@ -190,6 +190,14 @@ Defaults when a tool is first seen:
 The server's annotations are hints. The UI shows them; the defaults use them;
 nothing else trusts them.
 
+## Test connection
+
+**Test connection** on the Connection tab pings the server over its existing
+link without reconnecting or syncing tools. It reports in plain words whether
+the server is reachable, whether sign-in is done, and how many tools are loaded.
+Disabled, disconnected and signed-out connectors are reported without a network
+attempt. Reconnect or Refresh is still what repairs a failing connector.
+
 ## When Cortecho re-reads a server
 
 A connector has one sync path: a new MCP handshake. Instructions, protocol

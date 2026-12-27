@@ -82,6 +82,8 @@ test.describe('Connectors', () => {
       await card.getByRole('button', { name: 'Manage' }).click();
       const sheet = page.getByRole('dialog');
       await expect(sheet.getByText(name, { exact: true })).toBeVisible();
+      await sheet.getByRole('button', { name: 'Test connection' }).click();
+      await expect(sheet.getByRole('status')).toHaveText('Reachable; no sign-in needed. 4 tools loaded.');
       await sheet.getByRole('tab', { name: 'Tools' }).click();
       const echoRow = sheet.getByRole('listitem').filter({ hasText: 'Echo' }).first();
       await expect(echoRow).toBeVisible();
