@@ -293,3 +293,61 @@ export type McpHealthEntry = {
   state: McpConnectionState;
   authState: McpAuthState;
 };
+
+/** A read-only connection test: no URL, server text, token or raw error leaves the API. */
+export const MCP_CONNECTION_TEST_OUTCOMES = [
+  'ok',
+  'needs-auth',
+  'timeout',
+  'unreachable',
+  'server-error',
+  'disabled',
+  'not-connected',
+  'interrupted',
+] as const;
+export type McpConnectionTestOutcome = (typeof MCP_CONNECTION_TEST_OUTCOMES)[number];
+
+export type McpConnectionTestResult = {
+  outcome: McpConnectionTestOutcome;
+  /** True only after a live ping was attempted over the existing connection. */
+  tested: boolean;
+  reachable: boolean | null;
+  auth: 'signed-in' | 'sign-in-required' | 'not-required' | 'unknown';
+  /** Tools already loaded for this connector; the test never lists them again. */
+  toolsLoaded: number;
+};
+
+/** One sentence for the UI and its live region, so every surface uses the same wording. */
+export function describeMcpConnectionTest(result: McpConnectionTestResult): string {
+  let text: string;
+  switch (result.outcome) {
+    case 'ok':
+      text = result.auth === 'not-required' ? 'Reachable; no sign-in needed.' : 'Reachable and signed in.';
+      break;
+    case 'needs-auth':
+      text = result.tested
+        ? 'Reachable, but sign-in is required.'
+        : 'Not tested: this connector needs sign-in.';
+      break;
+    case 'timeout':
+      text = 'Timed out after 5 seconds.';
+      break;
+    case 'unreachable':
+      text = 'Could not reach the server.';
+      break;
+    case 'server-error':
+      text = 'The server answered, but the test failed.';
+      break;
+    case 'disabled':
+      text = 'Not tested: this connector is disabled.';
+      break;
+    case 'not-connected':
+      text = 'Not tested: this connector is not connected.';
+      break;
+    case 'interrupted':
+      text = 'Not tested: the connection changed during the test. Try again.';
+      break;
+  }
+  const count = `${result.toolsLoaded} ${result.toolsLoaded === 1 ? 'tool' : 'tools'} loaded.`;
+  return `${text} ${count}`;
+}
