@@ -87,4 +87,4 @@ updates:
         update-types:
           - "version-update:semver-major"
       # The Playwright image moves together with @playwright/test by hand.
-      - dependency-name: "mcr.microsoft.com/playwright"
+      - dependency-name: "playwright"

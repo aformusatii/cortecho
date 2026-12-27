@@ -1,7 +1,7 @@
 # Playwright drives the deployed Cortecho by IP on purpose: the wizard derives
 # the scan hint and the reply address from the page's origin. The build context
 # is the repository root so the image can also carry summary.ts.
-FROM mcr.microsoft.com/playwright:v1.64.1-noble
+FROM mcr.microsoft.com/playwright:v1.66.1-noble
 
 WORKDIR /tests
 
