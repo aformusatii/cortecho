@@ -18,6 +18,7 @@ Run everything from the repository root.
 | `npm run lint` | Biome lint + format check (`npm run format` fixes) |
 | `npm test` | Vitest: shared + API + onboarding helpers + scripts + deploy (unit and FakeEcho integration, no network) |
 | `npm run test:e2e` | Playwright against a production build, 3 viewports, a fresh database per project, FakeEchos only (see the pyramid below) |
+| `npm run screenshots:readme` | Rebuild the README screenshots in `docs/screenshots/readme/` against a fresh temporary database, FakeEchos and fake providers (no network, no keys) |
 | `npm run test:integration` | The Docker integration lab in the `cortecho-onboarding` Compose project: onboarding, restart, both provider turns, a follow-up, "Listen here" in WebKit, an announcement, the UI tour and the evidence assets |
 | `DEPLOY_INTEGRATION=1 npx vitest run --project deploy` | The gated deploy-script integration test (throwaway stage, fake `docker`/`gh`); skipped in `npm test` |
 | `npm run test:smoke` | Production smoke tests against stage, on request (see below) |

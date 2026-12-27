@@ -1,27 +1,117 @@
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/logo-dark.svg">
   <img src="docs/img/logo-light.svg" alt="Cortecho" width="360">
 </picture>
 
-# Cortecho
+# A brain for your Echo Dot
 
-**A brain for your Echo Dot.** A DIY AI voice assistant for a rooted Amazon
-Echo Dot, with no Home Assistant needed. Say the wake word, ask a question, get
-a spoken answer from your own LLM agent with your own tools.
+**Your own AI voice assistant on Amazon's best microphone hardware.**<br>
+No Alexa. No Home Assistant. One container on your network.
 
 [![CI](https://github.com/aformusatii/cortecho/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aformusatii/cortecho/actions/workflows/ci.yml)
 [![Docker image](https://github.com/aformusatii/cortecho/actions/workflows/docker-image.yml/badge.svg?branch=main)](https://github.com/aformusatii/cortecho/actions/workflows/docker-image.yml)
+[![Release](https://img.shields.io/github/v/release/aformusatii/cortecho)](https://github.com/aformusatii/cortecho/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/aformusatii/cortecho?include_prereleases)](https://github.com/aformusatii/cortecho/releases)
 
-Cortecho is the missing piece for
-[echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist): that project
-frees an Echo from Amazon, and Cortecho gives it a brain. It speaks the
-ESPHome native API to `hassmic` on the device, turns speech into text (OpenAI
-or ElevenLabs), runs an agent, and sends the answer back as audio (OpenAI or
-ElevenLabs voices) the Echo plays. One instance can serve several Echos.
+[Quick start](#quick-start) · [Voices](#choose-its-voice) · [How it works](#how-it-works) · [Documentation](#documentation) · [FAQ](#faq)
 
-![The status page of a running Cortecho](docs/screenshots/live-status.png)
+</div>
+
+![The Cortecho status page: two connected Echos, the voice providers and the latest questions with their answers](docs/screenshots/readme/status.png)
+
+Say the wake word, ask anything, and hear the answer in a voice you picked.
+Cortecho turns a rooted Echo Dot into an assistant that runs on your terms: your
+prompt, your tools, your choice of voice.
+
+It is the missing half of
+[echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist). That project
+frees the Echo from Amazon; Cortecho gives it something to say.
+
+> "Computer, what's on my calendar tomorrow?"
+>
+> "Set a timer for ten minutes for the pasta."
+>
+> "Turn on do not disturb in the kitchen."
+
+## What you get
+
+| | |
+|---|---|
+| 🎙️ **A real conversation** | Wake word to spoken answer, with follow-up questions that need no second wake word. |
+| 🗣️ **Voices from OpenAI or ElevenLabs** | Pick a provider for hearing and another for speaking, for the whole house or per Echo. |
+| 🧰 **Your tools** | Gmail, Google Calendar, Home Assistant or any MCP server, plus web search, scripts and HTTP calls. |
+| ⏲️ **Timers** | Named timers by voice: pause them, add time, ask what is left. |
+| 🎛️ **The Echo itself, by voice or web** | Wake word, volumes, do not disturb, light ring, media, Drop In and firmware. |
+| 🏠 **Every room** | One Cortecho serves all your Echos, each with its own prompt, memory and settings. |
+| 📣 **Announcements** | One HTTP call speaks on one Echo or on all of them. |
+| 🔒 **On your network** | The link to the Echo is encrypted, and no audio goes to Amazon. |
+
+## Choose its voice
+
+Every answer passes through four stages, and you can see and change each one.
+Hearing and speaking can each use **OpenAI** or **ElevenLabs**, in any
+combination. Thinking runs on OpenAI.
+
+![The voice pipeline in Settings: Listening on the device, Understanding with ElevenLabs Scribe, Thinking with OpenAI, Voice with ElevenLabs](docs/screenshots/readme/voice-pipeline.png)
+
+| | OpenAI | ElevenLabs |
+|---|---|---|
+| **Hears you with** | `gpt-transcribe` | Scribe (`scribe_v3`) |
+| **Speaks with** | `gpt-realtime-2.1-mini`, 10 built-in voices | Eleven Flash v2.5 by default, with ElevenLabs' default voices or your own |
+| **Shape the delivery** | Written style instructions, speed | Stability, speed |
+| **What it needs** | The OpenAI key you already use for thinking | An ElevenLabs API key |
+
+### ElevenLabs in three steps
+
+1. Create an API key in ElevenLabs. Access to text to speech and speech to text
+   is enough.
+2. In Cortecho, open **Settings → Providers**, paste the key and press
+   **Test key**.
+3. Under **Settings → General**, set the provider for **Voice**,
+   **Understanding** or both to ElevenLabs, and pick a voice.
+
+![The ElevenLabs voice picker, with a sample button next to each voice](docs/screenshots/readme/elevenlabs-voices.png)
+
+Play a sample of any voice in the list, press **Listen here** to hear your own
+settings in the browser, or **Play on an Echo** to hear them in the room. All of
+that works before you save.
+
+To see your own and cloned voices by name, give the key **Voices → Read**.
+Without it, the list shows ElevenLabs' default voices, and you can still paste
+any voice id. The kitchen can sound different from the bedroom: every Echo can
+override the provider, the model and the voice.
+
+## Control the Echo, not just the answers
+
+<img src="docs/screenshots/readme/echo-settings.png" alt="The settings of one Echo: wake word, volumes and do not disturb, each with a switch that exposes it to voice control" width="100%">
+
+Cortecho takes Home Assistant's place for the Echo, so it offers the same
+controls, live, in the browser:
+
+- **Settings:** wake word, volumes, equalizer, do not disturb, the light ring,
+  media playback, restart, and firmware updates with progress.
+- **By voice:** "set the volume to five", "turn the light ring on". You choose
+  what the assistant may touch with **Expose to voice**. Restarts, factory
+  resets and firmware updates always ask for a spoken yes.
+- **Drop In:** call another Echo by name, from the page or by voice.
+- **Events and sensors:** button presses, room light, Wi-Fi motion, and what
+  the Echo last heard. Whisper, and it answers quietly.
+
+<img src="docs/screenshots/readme/timers.png" alt="Two named timers running on the kitchen Echo, each with pause and cancel" width="100%">
+
+## Connect your world
+
+Add a service under **Settings → Connectors**, choose which tools run at once
+and which wait for a spoken yes, and limit them per Echo. **Test connection**
+tells you in one sentence whether it works. Nothing needs a restart.
+
+<img src="docs/screenshots/readme/connectors.png" alt="The Connectors tab with Google Calendar and Home Assistant connected" width="100%">
+
+Any server that speaks MCP over HTTP will do. For everything else there are
+scripts, HTTP endpoints, a Home Assistant REST tool, or
+[a tool of your own](#add-your-own-tools).
 
 ## Why an Echo Dot?
 
@@ -51,72 +141,9 @@ Prices and specifications were checked in November 2026; they change. Sources
 are at the end of this file.
 
 The honest costs: the Echo must be **rooted** (a one-time job, and a device can
-be bricked), the default pipeline uses OpenAI's **paid API**, and you need a
+be bricked), the assistant uses **paid APIs** (OpenAI, and ElevenLabs if you choose it), and you need a
 machine on the same LAN to run one container. Rooting is the hard part, and it
 is done once.
-
-## What it does
-
-- **Wake word to spoken answer**: "Computer, what time is it?" → transcript →
-  agent → natural voice.
-- **Pick the provider per stage**: speech-to-text and text-to-speech can each
-  use OpenAI or ElevenLabs, in any combination: ElevenLabs Scribe or OpenAI
-  gpt-transcribe for speech-to-text, ElevenLabs or OpenAI voices for
-  text-to-speech. Thinking stays on OpenAI.
-- **Hear the voice before saving**: browse the ElevenLabs voices of your
-  account with a sample each, or press **Listen here** to hear the draft voice
-  (OpenAI or ElevenLabs) in the browser — no Echo needed. **Play on an Echo**
-  speaks it through the real hardware.
-- **A visual voice pipeline**: Settings shows Listening → Understanding →
-  Thinking → Voice with the provider and model of each stage, updating as you
-  edit and linking to each section.
-- **Tools**: the model can call your scripts, HTTP endpoints, Home Assistant
-  and a built-in web search.
-- **MCP connectors**: connect Gmail, Google Calendar, Home Assistant or any MCP
-  server in **Settings → Connectors**, choose which tools are automatic and
-  which need a spoken yes, and limit them per Echo. No restart.
-- **Follow-up questions** without repeating the wake word; the model decides
-  when to listen again.
-- **Announcements** over HTTP: `POST /api/say` speaks on one Echo or all of
-  them (a doorbell, a finished backup, a reminder).
-- **Several Echos**, each with its own prompt, memory and room-dependent
-  settings.
-- **The Echo's own settings, live and writable**: every entity hassmic lists
-  (sound, lights, timers, Bluetooth, Drop In, system) with the state it
-  reports; switches, numbers, selects and the light ring changed from the
-  Echo page, the media player's volume/mute/stop and URL playback, one-click
-  identify/stop-ringing, restart and factory reset behind confirmations, and
-  firmware check/install with progress. The wake word (and wake word 2) is
-  switched there too.
-- **Voice control of the Echo's own settings**: ask the assistant to turn an
-  exposed switch or light on or off, set a volume or number, choose a wake
-  word or press a button. Each entity has an **Expose to voice** switch,
-  defaulting to Home Assistant's Assist choices: the light, switches and media
-  player on (except config and diagnostic entities), everything else off until
-  the owner says otherwise. Unexposed entities are not in the assistant's
-  instructions at all. Restart, factory reset and firmware install ask for a
-  spoken yes before they run.
-- **Assist timers**: "set a timer for 5 minutes on the pasta", "how long is
-  left", pause/resume, add time, cancel one or all, and "stop the timer" while
-  it rings. Timers run in Cortecho's memory per Echo (a restart loses them; up
-  to 8, 24 hours each) and ring on the Echo that started them. The Echo page
-  shows the running timers with pause/resume/cancel and the ring with Stop.
-- **The Echo's events and sensors**: button presses, wake words, sounds and
-  Drop In results are recorded in a short in-memory log with their times and
-  shown on the Echo page, beside what it last heard and replied, the whisper
-  sensor, illuminance, Wi-Fi motion, Bluetooth speaker and arbitration peers.
-  A whispered request makes the assistant answer quietly.
-- **Echo to Home Assistant actions**: with the per-Echo **Home Assistant
-  actions** switch on, the Echo can ask Cortecho to speak a Bluetooth message
-  and to hand its wake-word arbitration key to another Echo Cortecho manages.
-  Off by default; the Echo's events are recorded either way.
-- **Drop In and the light ring**: call another Echo by name from the Echo page
-  or by voice ("drop in on the kitchen"), and set the ring LED by LED while the
-  per-LED feature is on. Drop In needs the encrypted link, as with Home
-  Assistant.
-- **A web UI**: live connection state, turn history and timings, all settings
-  (no restart), per-Echo tunings.
-- **A fake Echo** for development: the whole voice loop with no hardware.
 
 ## How it works
 
@@ -149,14 +176,10 @@ Every message is in [How a turn works](docs/protocol.md).
 - A rooted Echo with `echo-dot-assist` installed, in ESPHome mode, on the same
   LAN (see [Echo setup](docs/echo-setup.md)).
 - A machine with Docker on that LAN, and a free port (default `3000`).
-- An OpenAI API key for thinking (speech-to-text and text-to-speech can stay
-  on OpenAI too), or an OpenAI-compatible server for the whole OpenAI side
+- An OpenAI API key for thinking (it can do the hearing and speaking too), or an OpenAI-compatible server for the whole OpenAI side
   (see [configuration](docs/configuration.md#1-environment-only)). The key is
   entered in the UI during setup.
-- Optionally, an ElevenLabs API key: then either audio stage can use ElevenLabs
-  Scribe or ElevenLabs voices instead. Add it under **Settings → Providers**.
-  Speech needs no special scope; the optional voice/model pickers use **Voices
-  → Read** and **Models → Read** when the key has them.
+- Optionally, an ElevenLabs API key for [its voices and transcription](#choose-its-voice).
 - A little disk space for the image; the SQLite database is small.
 
 ## Quick start
@@ -202,6 +225,10 @@ Then open `http://<this-computer>:3000` and follow **Setup**. Cortecho finds
 the Echo on your network, secures the connection with a key only Cortecho
 knows, plays a sound on it and asks which room it is in. Say the wake word and
 ask "What time is it?".
+
+It works from your phone too:
+
+<p align="center"><img src="docs/screenshots/readme/phone.png" alt="The Cortecho status page on a phone" width="260"></p>
 
 No file needs editing: the compose file works as downloaded, and the time
 zone, the provider keys and the reply address are set in the UI. For the few
@@ -290,9 +317,9 @@ device-report issue template.
 
 **Does it work without the cloud?** The default pipeline uses OpenAI. The
 OpenAI side is OpenAI-compatible: `OPENAI_BASE_URL` can point at a local
-speech-to-text, LLM and TTS server that implements the Responses API and
-streaming speech. ElevenLabs is a hosted alternative for the two audio stages,
-not a local one. A tested, fully local recipe is still on the roadmap.
+server that implements the Responses API, transcription and speech (see
+[configuration](docs/configuration.md#1-environment-only)). ElevenLabs is a
+hosted service too. A tested, fully local recipe is still on the roadmap.
 
 **What does it cost to run?** One turn is a transcription, one or more model
 requests and one or two speech requests. With ElevenLabs selected those audio
@@ -343,14 +370,15 @@ Report another model with the **Device report** issue template. Cortecho needs
   Echos with each other so only the nearest one answers.
 - **The web UI has no authentication.** Keep it on a trusted LAN or put a
   reverse proxy with login in front.
-- **OpenAI voice uses the Realtime API.** The default is
-  `gpt-realtime-2.1-mini`; ElevenLabs remains an alternative voice provider.
+- **OpenAI's old speech models end on 2027-01-06.** Cortecho 0.7 and later
+  speaks through the Realtime API instead, and switches installs that still use
+  an old model by itself. Update before that date if OpenAI is your voice.
 - **No Bluetooth proxy and no event automations.** Those are the remaining
   Home Assistant parity gaps (a Bluetooth proxy has nothing to serve here, and
   the events are recorded and shown but trigger nothing).
 - **Assist timers live in memory.** A Cortecho restart loses them and stops a
   ring already playing. Up to 8 per Echo, 24 hours each.
-- Roadmap: Realtime API mode, example tools (weather, webhook), persona
+- Roadmap: speech-to-speech conversations over the Realtime API, example tools (weather, webhook), persona
   files, `stdio` MCP servers, MCP resources, a tested fully local recipe, and a
   device matrix.
 
