@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FakeEcho, syntheticSpeech } from '../esphome/fake-echo.ts';
-import { ResponsesAgent } from '../pipeline/agent.ts';
+import { setLogLevel } from '../lib/logger.ts';
+import { type CreateResponseRequest, ResponsesAgent } from '../pipeline/agent.ts';
 import { createTestRuntime, waitUntil } from '../test-support.ts';
 import { type FakeMcpServer, startFakeMcpServer } from './fake-mcp-server.ts';
 
@@ -178,6 +179,82 @@ describe('MCP connectors (integration)', () => {
       expect.objectContaining({ name: 'fake__echo', server: 'fake', ok: true }),
     );
     expect(fake.calls.some((call) => call.tool === 'echo')).toBe(true);
+  });
+
+  it('reports an MCP tool result with isError as a failed call, never as success', async () => {
+    fake = await startFakeMcpServer({ includeErrorTool: true });
+    echo = new FakeEcho({ apiKey: null });
+    const port = await echo.start();
+    ctx = createTestRuntime({
+      echoPort: port,
+      env: { CORTECHO_SECRET_KEY: SECRET, PUBLIC_BASE_URL: 'http://cortecho.test' },
+    });
+    echo.fetchAudio = ctx.fetchAudio;
+    ctx.client.start();
+    await waitUntil(() => Boolean(echo?.isSubscribed && ctx?.client.isConnected));
+    const id = await createHeaderConnector();
+    await waitUntil(() => ctx?.mcp.connection(id)?.state === 'connected');
+
+    const requests: CreateResponseRequest[] = [];
+    const responses = [
+      {
+        status: 'completed',
+        output: [{ type: 'function_call', call_id: 'c1', name: 'fake__fail', arguments: '{}' }],
+      },
+      {
+        status: 'completed',
+        output: [
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'The server refused the request.' }],
+          },
+        ],
+      },
+    ];
+    ctx.runtime.services.agent = new ResponsesAgent({
+      createResponse: async (request) => {
+        requests.push(structuredClone(request));
+        const next = responses.shift();
+        if (!next) throw new Error('no fake response');
+        return next;
+      },
+      tools: ctx.runtime.tools,
+    });
+
+    const lines: string[] = [];
+    setLogLevel('warn');
+    const spy = vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      lines.push(String(line));
+    });
+    try {
+      await echo.runPipeline(syntheticSpeech());
+      await waitUntil(() => ctx?.pipeline.lastTurn?.outcome === 'answered');
+    } finally {
+      spy.mockRestore();
+      setLogLevel('silent');
+    }
+
+    const turn = ctx.pipeline.lastTurn;
+    expect(turn?.toolCalls).toHaveLength(1);
+    expect(turn?.toolCalls?.[0]).toMatchObject({
+      name: 'fake__fail',
+      server: 'fake',
+      ok: false,
+      result: expect.stringContaining('error: permission denied by the server'),
+    });
+    expect(turn?.toolCalls?.[0]?.pending).toBeUndefined();
+    expect(turn?.toolCalls?.[0]?.result).not.toContain('Data returned by');
+
+    const output = requests[1]?.input.find((item) => item.type === 'function_call_output');
+    const outputText = String(output && 'output' in output ? output.output : '');
+    expect(outputText).toContain('error: permission denied by the server');
+    expect(outputText).toContain('the tool call failed');
+    expect(outputText).not.toContain('Data returned by');
+
+    const warn = lines.find((line) => line.includes('tool fake__fail failed'));
+    expect(warn).toContain('permission denied by the server');
+    expect(fake.calls.some((call) => call.tool === 'fail')).toBe(true);
   });
 
   it('holds a confirm tool for the next turn of the same conversation', async () => {
