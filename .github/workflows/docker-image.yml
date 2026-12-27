@@ -125,7 +125,7 @@ jobs:
       # Verifiable with: gh attestation verify oci://<image>@<digest> -R <repo>
       - name: Attest the pushed image
         if: steps.repo.outputs.same == 'true'
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.build.outputs.digest }}
