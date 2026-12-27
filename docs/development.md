@@ -170,6 +170,24 @@ the smoke harness lives in `smoke/harness/`. Mail verification/cleanup
 (§6.4) is an interface with a `skip` implementation until `SMOKE_MAIL_*` is
 configured — it reports "skipped", never fails.
 
+### By hand, without an Echo
+
+The repository includes a fake hassmic. It plays a WAV as a wake-word run and
+downloads the answer:
+
+```bash
+# terminal 1: the fake Echo plays question.wav as a wake-word run
+npm run fake-echo -- question.wav --port 26099 --out answer.wav
+# terminal 2: the app, pointed at it (remove the DB so the import runs)
+rm -f data/app.db*
+ECHO_HOST=127.0.0.1 ECHO_PORT=26099 REPLY_AUDIO_BASE_URL=http://127.0.0.1:3000 \
+  OPENAI_API_KEY=... npm run dev -w @cortecho/api
+```
+
+Add `--key <base64>` to the fake Echo and `ECHO_API_KEY=<same>` to the app to
+exercise the encrypted link. You can also use the **Ask** box in the UI with no
+Echo at all.
+
 ### Manual, real hassmic
 
 For the Echo software itself, use hassmic's PC build: `make build/hassmic-host`

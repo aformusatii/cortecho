@@ -8,7 +8,9 @@ Amazon.com, Inc.
 
 ## Documentation
 
-- [README](README.md): what it is, why an Echo Dot, quick start (UI setup), FAQ.
+- [README](README.md): what it is, how it works, features, quick start (UI setup), FAQ.
+- [Why an Echo Dot](docs/why-echo-dot.md): the hardware compared with other voice boards.
+- [Voices](docs/voices.md): OpenAI and ElevenLabs, side by side and set up.
 - [Protocol](docs/protocol.md): how a turn works, ESPHome messages, follow-ups.
 - [Performance](docs/performance.md): where the answer latency goes.
 - [Configuration](docs/configuration.md): the layers, every setting.
