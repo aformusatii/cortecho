@@ -60,12 +60,13 @@ export function OverviewTab({ device }: { device: DeviceStatus }) {
         <p className="text-base font-semibold">
           <StatusDot tone={CONNECTION_TONE[device.state]}>{CONNECTION_LABELS[device.state]}</StatusDot>
         </p>
-        {device.problem && (
-          <div className="mt-1 space-y-2">
+        {/* Always mounted: an open repair dialog must outlive the moment without a problem. */}
+        <div className={device.problem ? 'mt-1 space-y-2' : 'hidden'}>
+          {device.problem && (
             <p className="text-sm font-medium text-destructive">{PROBLEM_LABELS[device.problem]}</p>
-            <ProblemFix device={device} />
-          </div>
-        )}
+          )}
+          <ProblemFix device={device} />
+        </div>
         <dl className="mt-3 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
           <Row label="Doing">{PIPELINE_LABELS[device.pipeline.state]}</Row>
           <Row label="Security">{device.encryption === 'noise' ? 'Secured' : 'Not secured'}</Row>
