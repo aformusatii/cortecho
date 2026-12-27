@@ -17,7 +17,7 @@ import { isPrivateIpv4 } from '../features/devices/host.ts';
 import type { SettingsStore } from '../features/settings/settings-store.ts';
 import { parseSecretKey } from '../lib/secret-box.ts';
 import { effectivePolicy, type McpManager, reviewReason } from '../mcp/mcp-manager.ts';
-import { ELEVENLABS_BASE_URL } from '../pipeline/providers/elevenlabs.ts';
+import { checkElevenLabsKey, ELEVENLABS_BASE_URL } from '../pipeline/providers/elevenlabs.ts';
 import { missingProviders } from '../pipeline/services.ts';
 
 export type DoctorInput = {
@@ -425,7 +425,18 @@ function elevenLabsModelChecks(settings: Settings): DoctorCheck[] {
   return checks;
 }
 
-/** Listing one voice costs nothing and proves the ElevenLabs key works. */
+function listName(permission: string): string {
+  if (permission === 'voices_read') return 'voices';
+  if (permission === 'models_read') return 'models';
+  return permission;
+}
+
+/**
+ * Reuse the provider key check: it probes the free list endpoints and tells a
+ * scoped key (authenticates, lacks read permission) from an invalid key.
+ * Speaking and transcribing need neither list, so a missing permission is only
+ * a warning.
+ */
 async function elevenLabsCheck(
   settings: SettingsStore,
   baseUrl: string | undefined,
@@ -434,30 +445,36 @@ async function elevenLabsCheck(
   const key = settings.current().settings.elevenlabs.apiKey;
   if (!key) return check('ElevenLabs endpoint', 'skip', 'Skipped: no ElevenLabs key.');
   const base = (baseUrl ?? ELEVENLABS_BASE_URL).replace(/\/+$/, '');
-  try {
-    const response = await fetchImpl(`${base}/v2/voices?page_size=1`, {
-      headers: { 'xi-api-key': key },
-      signal: AbortSignal.timeout(5000),
-    });
-    void response.body?.cancel().catch(() => {});
-    if (response.status === 401 || response.status === 403)
+  const result = await checkElevenLabsKey({ apiKey: key, baseUrl: base, fetchImpl });
+  if (!result.ok) {
+    if (result.code === 'rejected')
       return check(
         'ElevenLabs endpoint',
         'fail',
-        `${base} rejected the API key (HTTP ${response.status}).`,
+        `${base} rejected the API key.`,
         'Enter a valid key under Settings → Providers.',
       );
-    if (!response.ok)
-      return check('ElevenLabs endpoint', 'fail', `${base} answered HTTP ${response.status}.`);
-    return check('ElevenLabs endpoint', 'pass', `${base} accepted the key.`);
-  } catch (error) {
     return check(
       'ElevenLabs endpoint',
       'fail',
-      `Could not reach ${base} (${error instanceof Error ? error.message : String(error)}).`,
+      `${base} could not be reached or gave an unexpected answer.`,
       'Check the network from the container.',
     );
   }
+  const missing = result.missingPermissions ?? [];
+  if (missing.length > 0) {
+    return check(
+      'ElevenLabs endpoint',
+      'warn',
+      `${base} accepted the key, but it cannot list ${missing
+        .map(listName)
+        .join(
+          ' or ',
+        )} (missing permission: ${missing.join(', ')}). Speaking and transcribing do not need this.`,
+      'Add the permission in ElevenLabs only to see those lists in Settings.',
+    );
+  }
+  return check('ElevenLabs endpoint', 'pass', `${base} accepted the key.`);
 }
 
 /** `--say` goes through the running app, never through a second Echo link. */

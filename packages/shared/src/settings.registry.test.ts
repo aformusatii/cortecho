@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SETTINGS,
+  ELEVENLABS_TTS_MODELS,
   SECRET_SETTING_KEYS,
   SETTING_BY_KEY,
   SETTING_DESCRIPTORS,
@@ -117,6 +118,15 @@ describe('settings registry', () => {
         expect(descriptor.options, `${descriptor.key}: ${value}`).toContain(value);
       }
     }
+  });
+
+  it('drops deprecated ElevenLabs TTS models from the picker while keeping stored values valid', () => {
+    const descriptor = SETTING_BY_KEY.get('tts.elevenlabsModel');
+    expect(descriptor?.options).not.toContain('eleven_turbo_v2_5');
+    expect(descriptor?.options).toContain('eleven_flash_v2_5');
+    expect(descriptor?.schema.safeParse('eleven_turbo_v2_5').success).toBe(true);
+    expect(ELEVENLABS_TTS_MODELS).toContain('eleven_turbo_v2_5');
+    expect(descriptor?.help).toContain('Eleven Flash v2.5');
   });
 
   it('defaults both audio stages to OpenAI and keeps thinking there', () => {

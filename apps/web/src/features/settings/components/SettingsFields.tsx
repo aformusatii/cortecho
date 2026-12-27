@@ -5,6 +5,7 @@ import type {
   SettingDescriptor,
   VoicePreview,
 } from '@cortecho/shared';
+import { ELEVENLABS_DEPRECATED_TTS_MODELS } from '@cortecho/shared';
 import { displayValue, type FormValues, isFieldVisible } from '../draft.ts';
 import { SettingField } from './SettingField.tsx';
 
@@ -103,7 +104,10 @@ function suggestionsFor(
 ): readonly string[] {
   if (descriptor.suggestFrom === 'openai-models') return models;
   if (descriptor.suggestFrom === 'elevenlabs-models') {
-    return elevenLabsModels.length > 0 ? elevenLabsModels : (descriptor.options ?? []);
+    const selectable = elevenLabsModels.filter(
+      (model) => !(ELEVENLABS_DEPRECATED_TTS_MODELS as readonly string[]).includes(model),
+    );
+    return selectable.length > 0 ? selectable : (descriptor.options ?? []);
   }
   return descriptor.options ?? [];
 }
