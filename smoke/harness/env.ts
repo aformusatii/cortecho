@@ -33,8 +33,8 @@ const EnvSchema = z.object({
   SMOKE_OPENAI_BASE_URL: optionalStr,
 
   // The owner's simulated voice
-  SMOKE_TTS_MODEL: z.string().default('gpt-4o-mini-tts'),
-  SMOKE_TTS_VOICE: z.string().default('nova'),
+  SMOKE_TTS_MODEL: z.string().default('gpt-realtime-2.1-mini'),
+  SMOKE_TTS_VOICE: z.string().default('marin'),
   SMOKE_TTS_INSTRUCTIONS: optionalStr,
   SMOKE_TRANSCRIBE_MODEL: z.string().default('gpt-4o-transcribe'),
 

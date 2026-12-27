@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { Readable } from 'node:stream';
+import https from 'node:https';
+import { type Duplex, Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 
 /**
@@ -62,7 +64,7 @@ const history: Call[] = [];
  */
 let followUpResponses = 0;
 
-createServer((req, res) => {
+const server = createServer((req, res) => {
   const startedAt = Date.now();
   const method = req.method ?? 'GET';
   const url = new URL(req.url ?? '/', 'http://gateway');
@@ -92,7 +94,11 @@ createServer((req, res) => {
   void handle(req, res, method, url.pathname, url.search, call).catch((error) => {
     sendJson(res, 502, { error: { message: String(error) } });
   });
-}).listen(PORT, '0.0.0.0');
+});
+server.on('upgrade', (req, socket, head) => {
+  handleUpgrade(req, socket, head);
+});
+server.listen(PORT, '0.0.0.0');
 
 async function handle(
   req: IncomingMessage,
@@ -461,4 +467,337 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
   res.end(text);
+}
+
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const MAX_WS_FRAME = 16 * 1024 * 1024;
+
+type WsMessage = (text: string) => void;
+
+function rejectUpgrade(socket: Duplex, status: number, text: string): void {
+  socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\ncontent-length: 0\r\n\r\n`);
+  socket.destroy();
+}
+
+function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
+  const length = payload.length;
+  let header: Buffer;
+  if (length < 126) {
+    header = Buffer.from([0x80 | opcode, length]);
+  } else if (length <= 0xffff) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 126;
+    header.writeUInt16BE(length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(length), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+function createWsFramer(
+  socket: Duplex,
+  onMessage: WsMessage,
+  onClose: () => void,
+): { feed: (chunk: Buffer) => void; sendJson: (value: unknown) => void; sendClose: () => void } {
+  let buffer = Buffer.alloc(0);
+  let fragments: Buffer[] = [];
+  let closed = false;
+  const write = (opcode: number, payload: Buffer) => {
+    if (closed || socket.destroyed) return;
+    try {
+      socket.write(encodeWsFrame(opcode, payload));
+    } catch {
+      // The socket closed underneath us.
+    }
+  };
+  const sendClose = () => {
+    if (closed) return;
+    write(0x8, Buffer.alloc(0));
+    closed = true;
+    onClose();
+  };
+  const feed = (chunk: Buffer) => {
+    if (closed) return;
+    buffer = Buffer.concat([buffer, chunk]);
+    for (;;) {
+      if (buffer.length < 2) return;
+      const first = buffer[0] as number;
+      const second = buffer[1] as number;
+      const fin = (first & 0x80) !== 0;
+      const opcode = first & 0x0f;
+      const masked = (second & 0x80) !== 0;
+      let length = second & 0x7f;
+      let offset = 2;
+      if (length === 126) {
+        if (buffer.length < 4) return;
+        length = buffer.readUInt16BE(2);
+        offset = 4;
+      } else if (length === 127) {
+        if (buffer.length < 10) return;
+        const big = buffer.readBigUInt64BE(2);
+        if (big > BigInt(MAX_WS_FRAME)) {
+          sendClose();
+          socket.destroy();
+          return;
+        }
+        length = Number(big);
+        offset = 10;
+      }
+      let mask: Buffer | null = null;
+      if (masked) {
+        if (buffer.length < offset + 4) return;
+        mask = buffer.subarray(offset, offset + 4);
+        offset += 4;
+      }
+      if (buffer.length < offset + length) return;
+      const payload = Buffer.from(buffer.subarray(offset, offset + length));
+      buffer = buffer.subarray(offset + length);
+      if (mask)
+        for (let i = 0; i < payload.length; i += 1)
+          payload[i] = (payload[i] as number) ^ (mask[i % 4] as number);
+      if (opcode === 0x8) {
+        write(0x8, payload.subarray(0, 2));
+        closed = true;
+        onClose();
+        socket.end();
+        return;
+      }
+      if (opcode === 0x9) {
+        write(0xa, payload);
+        continue;
+      }
+      if (opcode === 0xa) continue;
+      if (opcode === 0x1 || opcode === 0x0) {
+        fragments.push(payload);
+        if (fin) {
+          const text = Buffer.concat(fragments).toString('utf8');
+          fragments = [];
+          onMessage(text);
+        }
+      }
+    }
+  };
+  return {
+    feed,
+    sendJson: (value: unknown) => write(0x1, Buffer.from(JSON.stringify(value))),
+    sendClose,
+  };
+}
+
+function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+  const startedAt = Date.now();
+  const url = new URL(req.url ?? '/', 'http://gateway');
+  const model = url.searchParams.get('model') ?? undefined;
+  if (req.method !== 'GET' || url.pathname !== '/v1/realtime' || !model) {
+    rejectUpgrade(socket, 404, 'Not Found');
+    return;
+  }
+  const call: Call = {
+    at: new Date().toISOString(),
+    service: 'openai',
+    method: 'GET',
+    path: url.pathname,
+    status: 0,
+    ms: 0,
+    model,
+  };
+  calls.push(call);
+  history.push(call);
+  const finish = () => {
+    if (call.ms === 0) call.ms = Date.now() - startedAt;
+  };
+  socket.on('close', finish);
+
+  if (OPENAI_MODE === 'real') {
+    proxyRealtime(req, socket, head, url, call);
+    return;
+  }
+
+  const key = req.headers['sec-websocket-key'];
+  if (typeof key !== 'string' || (req.headers.upgrade ?? '').toLowerCase() !== 'websocket') {
+    rejectUpgrade(socket, 400, 'Bad Request');
+    return;
+  }
+  const accept = createHash('sha1').update(`${key}${WS_GUID}`).digest('base64');
+  socket.write(
+    'HTTP/1.1 101 Switching Protocols\r\n' +
+      'Upgrade: websocket\r\n' +
+      'Connection: Upgrade\r\n' +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+  );
+  call.status = 101;
+  call.ms = Date.now() - startedAt;
+  socket.on('error', () => {});
+  const connection = createMockRealtime(socket, model);
+  if (head.length > 0) connection.feed(head);
+  socket.on('data', (chunk: Buffer) => connection.feed(chunk));
+  socket.on('close', () => connection.close());
+}
+
+function createMockRealtime(
+  socket: Duplex,
+  model: string,
+): { feed: (chunk: Buffer) => void; close: () => void } {
+  let sequence = 0;
+  const framer = createWsFramer(
+    socket,
+    (raw) => {
+      let event: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== 'object') return;
+        event = parsed as Record<string, unknown>;
+      } catch {
+        framer.sendJson({
+          type: 'error',
+          error: { type: 'invalid_request_error', message: 'Invalid JSON event' },
+        });
+        return;
+      }
+      if (event.type === 'session.update') {
+        const session = (event.session ?? {}) as Record<string, unknown>;
+        framer.sendJson({
+          type: 'session.updated',
+          session: {
+            ...session,
+            type: 'realtime',
+            object: 'realtime.session',
+            id: 'sess_mock',
+            model,
+          },
+        });
+        return;
+      }
+      if (event.type === 'conversation.item.create') {
+        framer.sendJson({
+          type: 'conversation.item.added',
+          item: { id: 'item_mock', type: 'message', role: 'user', content: [] },
+        });
+        return;
+      }
+      if (event.type === 'response.create') {
+        sequence += 1;
+        const responseId = `resp_mock_${sequence}`;
+        framer.sendJson({
+          type: 'response.created',
+          response: { id: responseId, status: 'in_progress', output: [] },
+        });
+        const pcm = tone(24_000, 1);
+        for (let offset = 0; offset < pcm.length; offset += 4800) {
+          const chunk = pcm.subarray(offset, Math.min(offset + 4800, pcm.length));
+          framer.sendJson({
+            type: 'response.output_audio.delta',
+            event_id: `evt_delta_${offset}`,
+            response_id: responseId,
+            item_id: 'msg_mock',
+            output_index: 0,
+            content_index: 0,
+            delta: chunk.toString('base64'),
+          });
+        }
+        framer.sendJson({
+          type: 'response.output_audio.done',
+          response_id: responseId,
+          item_id: 'msg_mock',
+          output_index: 0,
+          content_index: 0,
+        });
+        framer.sendJson({
+          type: 'response.done',
+          response: { id: responseId, status: 'completed', output: [] },
+        });
+        return;
+      }
+      if (event.type === 'response.cancel') {
+        const responseId = typeof event.response_id === 'string' ? event.response_id : 'resp_mock';
+        framer.sendJson({
+          type: 'response.done',
+          response: { id: responseId, status: 'cancelled', output: [] },
+        });
+        return;
+      }
+      framer.sendJson({
+        type: 'error',
+        error: { type: 'invalid_request_error', message: `Mock: unsupported event ${String(event.type)}` },
+      });
+    },
+    () => {},
+  );
+  framer.sendJson({
+    type: 'session.created',
+    session: {
+      type: 'realtime',
+      object: 'realtime.session',
+      id: 'sess_mock',
+      model,
+      output_modalities: ['audio'],
+      audio: {
+        output: {
+          format: { type: 'audio/pcm', rate: 24000 },
+          voice: 'marin',
+          speed: 1,
+        },
+      },
+    },
+  });
+  return {
+    feed: (chunk: Buffer) => framer.feed(chunk),
+    close: () => framer.sendClose(),
+  };
+}
+
+function proxyRealtime(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, call: Call): void {
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (value === undefined || Array.isArray(value)) continue;
+    const lower = name.toLowerCase();
+    if (lower === 'host' || lower === 'authorization') continue;
+    headers[lower] = value;
+  }
+  headers.authorization = `Bearer ${OPENAI_KEY}`;
+  headers.host = 'api.openai.com';
+  const upstreamReq = https.request({
+    hostname: 'api.openai.com',
+    port: 443,
+    path: `${url.pathname}${url.search}`,
+    method: 'GET',
+    headers,
+  });
+  upstreamReq.on('upgrade', (res, upstreamSocket, upstreamHead) => {
+    call.status = 101;
+    call.ms = Date.now() - new Date(call.at).getTime();
+    socket.write('HTTP/1.1 101 Switching Protocols\r\n');
+    for (const [name, value] of Object.entries(res.headers)) {
+      if (value === undefined) continue;
+      const text = Array.isArray(value) ? value.join(', ') : value;
+      socket.write(`${name}: ${text}\r\n`);
+    }
+    socket.write('\r\n');
+    if (upstreamHead.length > 0) socket.write(upstreamHead);
+    if (head.length > 0) upstreamSocket.write(head);
+    socket.pipe(upstreamSocket);
+    upstreamSocket.pipe(socket);
+    const closeBoth = () => {
+      socket.destroy();
+      upstreamSocket.destroy();
+    };
+    socket.on('error', closeBoth);
+    upstreamSocket.on('error', closeBoth);
+    socket.on('close', closeBoth);
+    upstreamSocket.on('close', closeBoth);
+  });
+  upstreamReq.on('response', (res) => {
+    call.status = res.statusCode ?? 502;
+    res.resume();
+    rejectUpgrade(socket, res.statusCode ?? 502, 'Upstream refused');
+  });
+  upstreamReq.on('error', () => {
+    call.status = 502;
+    rejectUpgrade(socket, 502, 'Bad Gateway');
+  });
+  upstreamReq.end();
 }
