@@ -70,12 +70,12 @@
     "echo-set-key": "npm run echo-set-key -w @cortecho/api --"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.15",
+    "@biomejs/biome": "^2.6.12",
     "@playwright/test": "^1.64.1",
-    "@types/node": "^24.19.2",
-    "concurrently": "^10.0.6",
-    "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "@types/node": "^24.19.5",
+    "concurrently": "^10.1.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   },
   "allowScripts": {
     "better-sqlite3": false,
