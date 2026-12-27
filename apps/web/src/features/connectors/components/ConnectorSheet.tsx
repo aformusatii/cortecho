@@ -1,7 +1,13 @@
-import type { DeviceStatus, McpServerDetail, McpToolPolicy, McpToolStatus } from '@cortecho/shared';
-import { MAX_SERVER_INSTRUCTIONS_CHARS } from '@cortecho/shared';
+import type {
+  DeviceStatus,
+  McpConnectionTestResult,
+  McpServerDetail,
+  McpToolPolicy,
+  McpToolStatus,
+} from '@cortecho/shared';
+import { describeMcpConnectionTest, MAX_SERVER_INSTRUCTIONS_CHARS } from '@cortecho/shared';
 import { useQuery } from '@tanstack/react-query';
-import { CheckIcon, ExternalLinkIcon, RefreshCwIcon, Trash2Icon } from 'lucide-react';
+import { ActivityIcon, CheckIcon, ExternalLinkIcon, RefreshCwIcon, Trash2Icon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert.tsx';
@@ -42,6 +48,7 @@ import {
   useRefreshConnectorTools,
   useSetToolPolicies,
   useStartOAuth,
+  useTestConnector,
   useUpdateConnector,
 } from '../api/connectors.mutations.ts';
 import { connectorQueryOptions } from '../api/connectors.queries.ts';
@@ -102,7 +109,7 @@ export function ConnectorSheet({
               ))}
             </TabsList>
             <TabsContent value="connection">
-              <ConnectionTab connector={connector} />
+              <ConnectionTab key={connector.id} connector={connector} />
             </TabsContent>
             <TabsContent value="account">
               <AccountTab connector={connector} />
@@ -129,6 +136,8 @@ export function ConnectorSheet({
 function ConnectionTab({ connector }: { connector: McpServerDetail }) {
   const update = useUpdateConnector(connector.id);
   const reconnect = useReconnectConnector();
+  const testConnection = useTestConnector();
+  const [testResult, setTestResult] = useState<McpConnectionTestResult | null>(null);
   const [form, setForm] = useState({
     name: connector.name,
     url: connector.url,
@@ -269,7 +278,35 @@ function ConnectionTab({ connector }: { connector: McpServerDetail }) {
           <RefreshCwIcon aria-hidden="true" />
           {reconnect.isPending ? 'Reconnecting…' : 'Reconnect now'}
         </Button>
+        <Button
+          variant="outline"
+          disabled={testConnection.isPending}
+          aria-describedby="test-connection-result"
+          onClick={() => {
+            setTestResult(null);
+            testConnection.mutate(connector.id, {
+              onSuccess: (result) => setTestResult(result),
+              onError: (error) => toast.error(error.message),
+            });
+          }}
+        >
+          <ActivityIcon aria-hidden="true" />
+          {testConnection.isPending ? 'Testing…' : 'Test connection'}
+        </Button>
       </div>
+      <p
+        id="test-connection-result"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="text-sm text-muted-foreground"
+      >
+        {testConnection.isPending
+          ? 'Testing connection…'
+          : testResult
+            ? describeMcpConnectionTest(testResult)
+            : ''}
+      </p>
     </div>
   );
 }
