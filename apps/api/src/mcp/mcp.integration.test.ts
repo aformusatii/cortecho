@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { describeMcpConnectionTest, type McpConnectionTestResult } from '@cortecho/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FakeEcho, syntheticSpeech } from '../esphome/fake-echo.ts';
 import { setLogLevel } from '../lib/logger.ts';
@@ -453,6 +454,187 @@ describe('MCP connectors (integration)', () => {
     expect(connection.state).toBe('connected');
   });
 
+  it('tests a connected connector live without opening a link or touching sync state', async () => {
+    fake = await startFakeMcpServer();
+    ctx = makeRuntime();
+    const id = await createHeaderConnector();
+    await waitUntil(() => ctx?.mcp.connection(id)?.state === 'connected');
+    const connection = ctx.mcp.connection(id);
+    expect(connection).not.toBeNull();
+    if (!connection) return;
+
+    const beforeTools = ctx.mcpRepository.tools(id).map((tool) => ({ ...tool }));
+    const syncedAt = connection.lastSyncedAt;
+    const connectedAt = connection.lastConnectedAt;
+    const pingsBefore = fake.pingCount();
+    const response = await ctx.app.request(`/api/mcp/servers/${id}/test`, { method: 'POST' });
+    expect(response.status).toBe(200);
+    const result = await json<McpConnectionTestResult>(response);
+    expect(result).toEqual({
+      outcome: 'ok',
+      tested: true,
+      reachable: true,
+      auth: 'not-required',
+      toolsLoaded: 4,
+    });
+    expect(describeMcpConnectionTest(result)).toBe('Reachable; no sign-in needed. 4 tools loaded.');
+    expect(JSON.stringify(result)).not.toContain('static-token');
+    expect(fake.pingCount()).toBe(pingsBefore + 1);
+    expect(connection.lastSyncedAt).toBe(syncedAt);
+    expect(connection.lastConnectedAt).toBe(connectedAt);
+    expect(connection.state).toBe('connected');
+    expect(ctx.mcpRepository.tools(id)).toEqual(beforeTools);
+  });
+
+  it('tests while a tool call is running without waiting for the turn', async () => {
+    fake = await startFakeMcpServer({ requireAuth: false });
+    ctx = makeRuntime();
+    const id = await createOpenConnector();
+    await waitUntil(() => ctx?.mcp.connection(id)?.state === 'connected');
+    const connection = ctx.mcp.connection(id);
+    expect(connection).not.toBeNull();
+    if (!connection) return;
+
+    const call = connection.callTool('slow', { ms: 1200 }, 5000);
+    const startedAt = Date.now();
+    const response = await ctx.app.request(`/api/mcp/servers/${id}/test`, { method: 'POST' });
+    const elapsed = Date.now() - startedAt;
+    expect(response.status).toBe(200);
+    expect(await json<McpConnectionTestResult>(response)).toMatchObject({
+      outcome: 'ok',
+      tested: true,
+      reachable: true,
+    });
+    expect(elapsed).toBeLessThan(900);
+    await expect(call).resolves.toMatchObject({ content: [{ type: 'text', text: 'finally' }] });
+  });
+
+  it('classifies live auth, server and timeout failures without changing connection state', async () => {
+    fake = await startFakeMcpServer({ requireAuth: false });
+    ctx = makeRuntime();
+    const id = await createOpenConnector();
+    await waitUntil(() => ctx?.mcp.connection(id)?.state === 'connected');
+    const connection = ctx.mcp.connection(id);
+    expect(connection).not.toBeNull();
+    if (!connection) return;
+
+    fake.setPingFault({ status: 500 });
+    const serverError = await ctx.app.request(`/api/mcp/servers/${id}/test`, { method: 'POST' });
+    expect(await json<McpConnectionTestResult>(serverError)).toMatchObject({
+      outcome: 'server-error',
+      tested: true,
+      reachable: true,
+    });
+    expect(connection.state).toBe('connected');
+
+    fake.setPingFault({ delayMs: 150 });
+    expect(await connection.testLive(30)).toMatchObject({
+      outcome: 'timeout',
+      tested: true,
+      reachable: false,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    fake.setPingFault(null);
+    expect(connection.state).toBe('connected');
+
+    fake.setPingFault({ status: 401 });
+    const auth = await ctx.app.request(`/api/mcp/servers/${id}/test`, { method: 'POST' });
+    expect(await json<McpConnectionTestResult>(auth)).toMatchObject({
+      outcome: 'needs-auth',
+      tested: true,
+      reachable: true,
+      auth: 'sign-in-required',
+    });
+    expect(connection.state).toBe('connected');
+
+    fake.setPingFault({ errorCode: -32601 });
+    const unsupported = await ctx.app.request(`/api/mcp/servers/${id}/test`, { method: 'POST' });
+    expect(await json<McpConnectionTestResult>(unsupported)).toEqual({
+      outcome: 'ok',
+      tested: true,
+      reachable: true,
+      auth: 'not-required',
+      toolsLoaded: 4,
+    });
+    expect(connection.state).toBe('connected');
+    fake.setPingFault(null);
+  });
+
+  it('does not ping disabled, needs-auth or disconnected connectors', async () => {
+    fake = await startFakeMcpServer();
+    const server = fake;
+    ctx = makeRuntime();
+    const id = await createHeaderConnector();
+    await waitUntil(() => ctx?.mcp.connection(id)?.state === 'connected');
+    const connection = ctx.mcp.connection(id);
+    expect(connection).not.toBeNull();
+    if (!connection) return;
+
+    const disabled = await ctx.app.request(`/api/mcp/servers/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(disabled.status).toBe(200);
+    await waitUntil(() => connection.state === 'disabled');
+    const pingsBefore = server.pingCount();
+    const disabledResult = await ctx.app.request(`/api/mcp/servers/${id}/test`, { method: 'POST' });
+    expect(await json<McpConnectionTestResult>(disabledResult)).toMatchObject({
+      outcome: 'disabled',
+      tested: false,
+      reachable: null,
+      toolsLoaded: 4,
+    });
+    expect(server.pingCount()).toBe(pingsBefore);
+
+    const reenabled = await ctx.app.request(`/api/mcp/servers/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(reenabled.status).toBe(200);
+    await waitUntil(() => connection.state === 'connected');
+
+    const oauth = await ctx.app.request('/api/mcp/servers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Needs auth',
+        slug: 'needsauth',
+        url: server.url,
+        authType: 'oauth',
+        oauthConfig: { registration: 'auto' },
+      }),
+    });
+    expect(oauth.status).toBe(201);
+    const { id: authId } = await json<{ id: number }>(oauth);
+    expect(ctx.mcp.connection(authId)?.state).toBe('needs_auth');
+    const authResult = await ctx.app.request(`/api/mcp/servers/${authId}/test`, { method: 'POST' });
+    expect(await json<McpConnectionTestResult>(authResult)).toMatchObject({
+      outcome: 'needs-auth',
+      tested: false,
+      reachable: null,
+      auth: 'sign-in-required',
+      toolsLoaded: 0,
+    });
+    expect(server.pingCount()).toBe(pingsBefore);
+
+    await server.close();
+    fake = null;
+    await connection.reconnect();
+    expect(connection.state).toBe('error');
+    const errorResult = await ctx.app.request(`/api/mcp/servers/${id}/test`, { method: 'POST' });
+    expect(await json<McpConnectionTestResult>(errorResult)).toMatchObject({
+      outcome: 'not-connected',
+      tested: false,
+      reachable: null,
+    });
+    expect(connection.state).toBe('error');
+
+    const missing = await ctx.app.request('/api/mcp/servers/999999/test', { method: 'POST' });
+    expect(missing.status).toBe(404);
+  });
+
   it('cuts a long note at the shared cap and keeps the full length', async () => {
     const note = `Models: ${'x'.repeat(1300)}`.slice(0, 1200);
     fake = await startFakeMcpServer({ requireAuth: false, instructions: note });
@@ -610,6 +792,13 @@ describe('MCP connectors (integration)', () => {
     );
     expect(connected.authState).toBe('signed-in');
     expect(connected.toolsEnabled).toBeGreaterThan(0);
+    const tested = await ctx.app.request(`/api/mcp/servers/${id}/test`, { method: 'POST' });
+    expect(await json<McpConnectionTestResult>(tested)).toMatchObject({
+      outcome: 'ok',
+      tested: true,
+      reachable: true,
+      auth: 'signed-in',
+    });
     expect(await ctx.mcp.connection(id)?.refreshAccessToken()).toBe(true);
 
     fake.revokeRefreshToken();

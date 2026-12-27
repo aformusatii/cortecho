@@ -1,6 +1,7 @@
 import type {
   McpAuthState,
   McpConnectionState,
+  McpConnectionTestResult,
   McpErrorReason,
   McpSyncReason,
   McpTransport,
@@ -8,10 +9,16 @@ import type {
 import {
   Client,
   discoverAuthorizationServerMetadata,
+  METHOD_NOT_FOUND,
   type OAuthClientProvider,
   type OAuthDiscoveryState,
+  ProtocolError,
+  SdkError,
+  SdkErrorCode,
+  SdkHttpError,
   type Tool as SdkTool,
   SSEClientTransport,
+  SseError,
   StreamableHTTPClientTransport,
   UnauthorizedError,
 } from '@modelcontextprotocol/client';
@@ -25,6 +32,7 @@ import { checkAuthorizationServerUrl, checkServerUrlResolved } from './url-polic
 const log = createLogger('mcp');
 
 const CONNECT_TIMEOUT_MS = 12_000;
+const CONNECTION_TEST_TIMEOUT_MS = 5_000;
 const PING_INTERVAL_MS = 60_000;
 const REFRESH_AHEAD_MS = 5 * 60_000;
 /** MCP has no "instructions changed" event: refresh the handshake at this cadence. */
@@ -298,6 +306,91 @@ export class McpConnection {
     if (generation !== this.generation) return;
     this.handleFailure(lastError);
     this.scheduleReconnect();
+  }
+
+  /**
+   * A live check for the Manage sheet. It only pings the current session: it
+   * never opens/reconnects a link, waits for a turn, takes the sync lock or
+   * changes state, auth, tools or persisted metadata.
+   */
+  async testLive(timeoutMs = CONNECTION_TEST_TIMEOUT_MS): Promise<McpConnectionTestResult> {
+    const toolsLoaded = this.options.repository.tools(this.id).filter((tool) => tool.present).length;
+    const auth = this.testAuth();
+    if (!this.row.enabled || this.state === 'disabled') {
+      return { outcome: 'disabled', tested: false, reachable: null, auth, toolsLoaded };
+    }
+    if (this.state === 'needs_auth') {
+      return {
+        outcome: 'needs-auth',
+        tested: false,
+        reachable: null,
+        auth: 'sign-in-required',
+        toolsLoaded,
+      };
+    }
+    const client = this.client;
+    if (this.state !== 'connected' || !client || this.syncing) {
+      return { outcome: 'not-connected', tested: false, reachable: null, auth, toolsLoaded };
+    }
+
+    const generation = this.generation;
+    let timedOut = false;
+    let timer: NodeJS.Timeout | null = null;
+    try {
+      await Promise.race([
+        client.ping({ timeout: timeoutMs }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(new Error('Connection test timed out'));
+          }, timeoutMs);
+          timer.unref();
+        }),
+      ]);
+    } catch (error) {
+      if (this.testLinkChanged(client, generation)) {
+        return { outcome: 'interrupted', tested: false, reachable: null, auth, toolsLoaded };
+      }
+      if (timedOut || (error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout)) {
+        return { outcome: 'timeout', tested: true, reachable: false, auth, toolsLoaded };
+      }
+      if (error instanceof UnauthorizedError || isAuthFailure(error) || isInsufficientScope(error)) {
+        return {
+          outcome: 'needs-auth',
+          tested: true,
+          reachable: true,
+          auth: 'sign-in-required',
+          toolsLoaded,
+        };
+      }
+      if (error instanceof ProtocolError && error.code === METHOD_NOT_FOUND) {
+        // The server answered and the session works; it just does not implement ping.
+        return { outcome: 'ok', tested: true, reachable: true, auth: this.testAuth(), toolsLoaded };
+      }
+      if (error instanceof ProtocolError || error instanceof SdkHttpError || error instanceof SseError) {
+        return { outcome: 'server-error', tested: true, reachable: true, auth, toolsLoaded };
+      }
+      return { outcome: 'unreachable', tested: true, reachable: false, auth, toolsLoaded };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    if (this.testLinkChanged(client, generation)) {
+      return { outcome: 'interrupted', tested: false, reachable: null, auth, toolsLoaded };
+    }
+    return { outcome: 'ok', tested: true, reachable: true, auth: this.testAuth(), toolsLoaded };
+  }
+
+  private testLinkChanged(client: Client, generation: number): boolean {
+    return generation !== this.generation || this.client !== client || this.state !== 'connected';
+  }
+
+  private testAuth(): McpConnectionTestResult['auth'] {
+    if (this.row.authType !== 'oauth') return 'not-required';
+    if (this.state === 'needs_auth') return 'sign-in-required';
+    if (this.authState === 'signed-out' || this.authState === 'expired') return 'sign-in-required';
+    if (this.authState === 'signed-in' || this.authState === 'expiring') return 'signed-in';
+    return 'unknown';
   }
 
   /** Runs one tool. Errors stay typed so the caller can turn them into a speakable result. */

@@ -28,6 +28,10 @@ export type FakeMcpServer = {
   setExpiresIn: (seconds: number) => void;
   /** Revoke the current refresh token (the next refresh fails). */
   revokeRefreshToken: () => void;
+  /** Count MCP `ping` requests received (successful or failed). */
+  pingCount: () => number;
+  /** Delay or fail subsequent MCP `ping` requests without touching other methods. */
+  setPingFault: (fault: { delayMs?: number; status?: number; errorCode?: number } | null) => void;
   /** Send a wrong `iss` on the next authorization callback. */
   setWrongIssuer: (wrong: boolean) => void;
   /** A static bearer token for header-auth tests. */
@@ -43,6 +47,22 @@ type AuthCode = {
   scope: string;
   state: string;
 };
+
+function pingRequest(text: string): { id: unknown } | null {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    const messages = Array.isArray(parsed) ? parsed : [parsed];
+    const ping = messages.find(
+      (message) =>
+        message !== null &&
+        typeof message === 'object' &&
+        (message as { method?: unknown }).method === 'ping',
+    ) as { id?: unknown } | undefined;
+    return ping ? { id: ping.id ?? null } : null;
+  } catch {
+    return null;
+  }
+}
 
 export async function startFakeMcpServer({
   port = 0,
@@ -71,6 +91,8 @@ export async function startFakeMcpServer({
   let lateToolAdded = false;
   let wrongIssuer = false;
   let serverInstructions = instructions;
+  let pings = 0;
+  let pingFault: { delayMs?: number; status?: number; errorCode?: number } | null = null;
   const lateToolServers = new WeakSet<McpServer>();
   const sessions = new Map<
     string,
@@ -295,6 +317,32 @@ export async function startFakeMcpServer({
       return new Response('', { status: 200 });
     }
     if (url.pathname === '/mcp' || url.pathname.startsWith('/mcp')) {
+      if (request.method === 'POST') {
+        const text = await request
+          .clone()
+          .text()
+          .catch(() => '');
+        const ping = pingRequest(text);
+        if (ping) {
+          pings += 1;
+          if (pingFault?.delayMs) {
+            await new Promise((resolve) => setTimeout(resolve, pingFault?.delayMs));
+          }
+          if (pingFault?.status) {
+            return new Response(JSON.stringify({ error: 'fake ping failure' }), {
+              status: pingFault.status,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (pingFault?.errorCode) {
+            return Response.json({
+              jsonrpc: '2.0',
+              id: ping.id,
+              error: { code: pingFault.errorCode, message: 'Method not found' },
+            });
+          }
+        }
+      }
       if (requireAuth) {
         const authorization = request.headers.get('authorization') ?? '';
         const token = authorization.replace(/^Bearer\s+/i, '');
@@ -374,6 +422,10 @@ export async function startFakeMcpServer({
     },
     revokeRefreshToken: () => {
       refreshTokens.clear();
+    },
+    pingCount: () => pings,
+    setPingFault: (fault) => {
+      pingFault = fault;
     },
     setWrongIssuer: (wrong) => {
       wrongIssuer = wrong;

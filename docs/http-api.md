@@ -108,6 +108,7 @@ without an `Origin`, such as curl, are allowed.
 | `PATCH` | `/api/mcp/servers/:id` | Any create field. Changing the URL or OAuth client deletes the stored credentials |
 | `DELETE` | `/api/mcp/servers/:id` | Close the connection, revoke OAuth when supported, delete rows |
 | `POST` | `/api/mcp/servers/:id/reconnect` | Restart the link |
+| `POST` | `/api/mcp/servers/:id/test` | Live ping over the existing connection (5 s timeout); reports reachability, sign-in and loaded tool count without reconnecting or syncing |
 | `POST` | `/api/mcp/servers/:id/oauth/start` | Begin a flow; `{authorizationUrl}` opens in a new tab |
 | `GET` | `/api/mcp/oauth/callback?code&state&iss` | Browser redirect target; validates state and issuer, then `302` to `/settings?tab=connectors&server=<id>&auth=ok` |
 | `POST` | `/api/mcp/oauth/complete` | `{callbackUrl}` manual fallback for a localhost redirect |

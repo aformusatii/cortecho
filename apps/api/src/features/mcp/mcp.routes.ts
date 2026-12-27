@@ -286,6 +286,16 @@ export function createMcpRoutes(runtime: VoiceRuntime) {
       return c.json(detail(id));
     })
 
+    .post('/mcp/servers/:id/test', async (c) => {
+      const id = connectorId(c.req.param('id'));
+      serverOr404(id);
+      const connection = manager.connection(id);
+      if (!connection) throw new AppError(404, 'NOT_FOUND', `No connector #${id}.`);
+      const result = await connection.testLive();
+      log.info(`connector #${id} test: ${result.outcome}`);
+      return c.json(result);
+    })
+
     .post('/mcp/servers/:id/tools/refresh', async (c) => {
       const id = connectorId(c.req.param('id'));
       serverOr404(id);
