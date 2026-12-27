@@ -72,8 +72,7 @@ export type ToolEntry = Tool & {
 };
 
 export type ToolGateResult =
-  | { allow: true }
-  | { allow: false; output: string; ok?: boolean; pending?: boolean };
+  { allow: true } | { allow: false; output: string; ok?: boolean; pending?: boolean };
 
 export type ToolSnapshotInput = {
   settings: Settings;

@@ -14,7 +14,10 @@
       "!**/dev-dist",
       "!**/dist",
       "!docs/screenshots",
-      "!onboarding/out"
+      "!onboarding/out",
+      "!**/*.md",
+      "!**/*.yml",
+      "!**/*.yaml"
     ]
   },
   "formatter": {
