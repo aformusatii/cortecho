@@ -50,6 +50,14 @@ export const ELEVENLABS_TTS_MODELS = [
   'eleven_v4_turbo',
 ] as const;
 
+/** Models ElevenLabs has deprecated: stored values still validate and display. */
+export const ELEVENLABS_DEPRECATED_TTS_MODELS = ['eleven_turbo_v2_5'] as const;
+
+/** Picker suggestions: deprecated models are omitted in favour of eleven_flash_v2_5. */
+export const ELEVENLABS_TTS_MODEL_OPTIONS = ELEVENLABS_TTS_MODELS.filter(
+  (model) => !(ELEVENLABS_DEPRECATED_TTS_MODELS as readonly string[]).includes(model),
+);
+
 export const ELEVENLABS_STT_MODELS = ['scribe_v3', 'scribe_v2'] as const;
 
 /** Premade "George": available on every ElevenLabs account. */
@@ -505,11 +513,11 @@ const settings: readonly SettingDescriptor[] = [
     key: 'tts.elevenlabsModel',
     section: 'voice',
     label: 'ElevenLabs model',
-    help: 'Eleven Flash v2.5 has the lowest latency. v4 models ignore speed and use stability instead.',
+    help: 'Eleven Flash v2.5 is recommended and has the lowest latency. Turbo v2.5 is deprecated; existing values still work. v4 models ignore speed and use stability instead.',
     schema: z.string().min(1).max(100),
     default: 'eleven_flash_v2_5',
     control: 'combobox',
-    options: ELEVENLABS_TTS_MODELS,
+    options: ELEVENLABS_TTS_MODEL_OPTIONS,
     suggestFrom: 'elevenlabs-models',
     perEcho: true,
     applies: 'next-turn',

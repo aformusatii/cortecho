@@ -231,6 +231,88 @@ describe('runDoctor', () => {
     }
   });
 
+  describe('ElevenLabs endpoint check', () => {
+    async function elevenLabsEndpoint(fetchImpl: typeof fetch) {
+      const ctx = createTestRuntime();
+      try {
+        ctx.settings.apply(
+          { 'tts.provider': 'elevenlabs', 'elevenlabs.apiKey': 'el-key' },
+          ctx.settings.version,
+        );
+        const report = await runDoctor({
+          config: ctx.runtime.config,
+          settings: ctx.settings,
+          devices: [],
+          production: false,
+          env: {},
+          fetchImpl,
+        });
+        return report.checks.find((check) => check.name === 'ElevenLabs endpoint');
+      } finally {
+        ctx.sqlite.close();
+      }
+    }
+
+    const scoped = (permission: string) =>
+      Response.json(
+        {
+          detail: {
+            type: 'authentication_error',
+            code: 'unauthorized',
+            status: 'missing_permissions',
+            message: `The API key you used is missing the permission ${permission} to execute this operation.`,
+          },
+        },
+        { status: 401 },
+      );
+
+    it('passes when the key can list voices and models, without making a paid call', async () => {
+      const urls: string[] = [];
+      const endpoint = await elevenLabsEndpoint(async (input) => {
+        urls.push(String(input));
+        return Response.json({});
+      });
+      expect(endpoint).toMatchObject({ status: 'pass' });
+      expect(urls.some((url) => url.includes('/v2/voices'))).toBe(true);
+      expect(urls.some((url) => url.includes('/v1/models'))).toBe(true);
+      expect(urls.every((url) => !url.includes('/text-to-speech') && !url.includes('/speech-to-text'))).toBe(
+        true,
+      );
+    });
+
+    it('warns when the key works but lacks permission to list voices', async () => {
+      const endpoint = await elevenLabsEndpoint(async (input) =>
+        String(input).includes('/v2/voices') ? scoped('voices_read') : Response.json({}),
+      );
+      expect(endpoint).toMatchObject({ status: 'warn' });
+      expect(endpoint?.detail).toContain('accepted the key');
+      expect(endpoint?.detail).toContain('Speaking and transcribing do not need this');
+      expect(endpoint?.detail).toContain('voices');
+      expect(endpoint?.detail).toContain('voices_read');
+    });
+
+    it('fails when the key is rejected', async () => {
+      const endpoint = await elevenLabsEndpoint(async () =>
+        Response.json({ detail: { status: 'invalid_api_key', message: 'bad key' } }, { status: 401 }),
+      );
+      expect(endpoint).toMatchObject({
+        status: 'fail',
+        detail: expect.stringContaining('rejected the API key'),
+        fix: expect.stringContaining('Settings → Providers'),
+      });
+    });
+
+    it('fails when the endpoint is unreachable', async () => {
+      const endpoint = await elevenLabsEndpoint(async () => {
+        throw new Error('network down');
+      });
+      expect(endpoint).toMatchObject({
+        status: 'fail',
+        detail: expect.stringContaining('could not be reached'),
+      });
+    });
+  });
+
   it('warns when one Echo overrides the provider but its key is missing', async () => {
     const ctx = createTestRuntime({
       devices: [
