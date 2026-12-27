@@ -605,14 +605,23 @@ function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void
     ms: 0,
     model,
   };
-  calls.push(call);
-  history.push(call);
+  // A pre-opened spare that is never used must not look like a speech call.
+  let recorded = false;
+  const record = () => {
+    if (recorded) return;
+    recorded = true;
+    call.status = 101;
+    call.ms = Date.now() - startedAt;
+    calls.push(call);
+    history.push(call);
+  };
   const finish = () => {
-    if (call.ms === 0) call.ms = Date.now() - startedAt;
+    if (recorded && call.ms === 0) call.ms = Date.now() - startedAt;
   };
   socket.on('close', finish);
 
   if (OPENAI_MODE === 'real') {
+    record();
     proxyRealtime(req, socket, head, url, call);
     return;
   }
@@ -632,7 +641,7 @@ function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void
   call.status = 101;
   call.ms = Date.now() - startedAt;
   socket.on('error', () => {});
-  const connection = createMockRealtime(socket, model);
+  const connection = createMockRealtime(socket, model, record);
   if (head.length > 0) connection.feed(head);
   socket.on('data', (chunk: Buffer) => connection.feed(chunk));
   socket.on('close', () => connection.close());
@@ -641,11 +650,13 @@ function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void
 function createMockRealtime(
   socket: Duplex,
   model: string,
+  onUsed: () => void,
 ): { feed: (chunk: Buffer) => void; close: () => void } {
   let sequence = 0;
   const framer = createWsFramer(
     socket,
     (raw) => {
+      onUsed();
       let event: Record<string, unknown>;
       try {
         const parsed = JSON.parse(raw) as unknown;

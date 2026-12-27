@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { buildSettings, DEFAULT_SETTINGS, type Settings } from '@cortecho/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { type WebSocket as ServerWebSocket, WebSocketServer } from 'ws';
+import { type WebSocket as ServerWebSocket, WebSocketServer, WebSocket as WsWebSocket } from 'ws';
 import { createOpenAiProvider } from './openai.ts';
 import { synthesizeOpenAiRealtime } from './openai-tts.ts';
 
@@ -27,14 +27,34 @@ type TestConnection = {
 
 async function startWs(
   onEvent: (connection: TestConnection, event: Record<string, unknown>) => void,
+  options: { beforeUpgrade?: (attempt: number) => Promise<boolean> | boolean } = {},
 ): Promise<{
   baseUrl: string;
   wss: WebSocketServer;
   connections: () => number;
+  attempts: () => number;
   clients: () => number;
+  opened: () => TestConnection[];
   close: () => Promise<void>;
 }> {
-  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let attempts = 0;
+  const opened: TestConnection[] = [];
+  const wss = new WebSocketServer({
+    port: 0,
+    host: '127.0.0.1',
+    verifyClient: (_info, callback) => {
+      attempts += 1;
+      const attempt = attempts;
+      if (!options.beforeUpgrade) {
+        callback(true);
+        return;
+      }
+      void Promise.resolve(options.beforeUpgrade(attempt)).then(
+        (accepted) => callback(accepted),
+        () => callback(false),
+      );
+    },
+  });
   await once(wss, 'listening');
   const port = (wss.address() as AddressInfo).port;
   let count = 0;
@@ -51,6 +71,7 @@ async function startWs(
       messages: [],
       closed,
     };
+    opened.push(connection);
     ws.on('close', (code) => resolveClosed(code));
     ws.on('error', () => {});
     ws.on('message', (raw) => {
@@ -68,7 +89,9 @@ async function startWs(
     baseUrl: `http://127.0.0.1:${port}/v1`,
     wss,
     connections: () => count,
+    attempts: () => attempts,
     clients: () => wss.clients.size,
+    opened: () => opened,
     close: async () => {
       for (const client of wss.clients) client.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
@@ -116,6 +139,19 @@ async function collect(source: AsyncIterable<Buffer>): Promise<Buffer[]> {
   return chunks;
 }
 
+async function collectResult(source: AsyncIterable<Buffer>): Promise<{
+  chunks: Buffer[];
+  error: Error | null;
+}> {
+  const chunks: Buffer[] = [];
+  try {
+    for await (const chunk of source) chunks.push(chunk);
+    return { chunks, error: null };
+  } catch (error) {
+    return { chunks, error: error as Error };
+  }
+}
+
 const servers: { close: () => Promise<void> }[] = [];
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.close()));
@@ -123,59 +159,48 @@ afterEach(async () => {
 });
 
 describe('OpenAI Realtime TTS', () => {
-  it('speaks through the exact protocol after waiting for session.updated', async () => {
-    let earlyMessage: string | null = null;
-    let updatedSent = false;
+  it('pipelines session.update, item and response.create on open, then waits for session.updated before audio', async () => {
     const connections: TestConnection[] = [];
-    let resolveDone: () => void = () => {};
-    const doneSent = new Promise<void>((resolve) => {
-      resolveDone = resolve;
-    });
     const rig = await startWs((connection, event) => {
       connections.push(connection);
-      if (event.type === 'session.update') {
-        setTimeout(() => {
-          updatedSent = true;
-          send(connection.ws, sessionUpdated(event));
-        }, 30);
-        return;
-      }
-      if (!updatedSent) earlyMessage = String(event.type);
-      if (event.type === 'response.create') {
-        send(connection.ws, {
-          type: 'response.created',
-          response: { id: 'resp_1', status: 'in_progress' },
-        });
-        send(connection.ws, {
-          type: 'response.output_audio.delta',
-          response_id: 'resp_1',
-          item_id: 'msg_1',
-          output_index: 0,
-          content_index: 0,
-          delta: Buffer.from([1, 2]).toString('base64'),
-        });
-        send(connection.ws, {
-          type: 'response.output_audio_transcript.delta',
-          response_id: 'resp_1',
-          item_id: 'msg_1',
-          output_index: 0,
-          content_index: 0,
-          delta: 'Hello',
-        });
-        send(connection.ws, {
-          type: 'response.output_audio.delta',
-          response_id: 'resp_1',
-          item_id: 'msg_1',
-          output_index: 0,
-          content_index: 1,
-          delta: Buffer.from([3, 4]).toString('base64'),
-        });
-        send(connection.ws, {
-          type: 'response.done',
-          response: { id: 'resp_1', status: 'completed' },
-        });
-        resolveDone();
-      }
+      if (event.type !== 'response.create') return;
+      // All three frames arrived before the server acknowledged the session:
+      // the provider did not wait for session.updated before sending the item.
+      const sessionUpdate = connection.messages.find((message) => message.type === 'session.update');
+      expect(sessionUpdate).toBeDefined();
+      send(connection.ws, sessionUpdated(sessionUpdate as Record<string, unknown>));
+      send(connection.ws, {
+        type: 'response.created',
+        response: { id: 'resp_1', status: 'in_progress' },
+      });
+      send(connection.ws, {
+        type: 'response.output_audio.delta',
+        response_id: 'resp_1',
+        item_id: 'msg_1',
+        output_index: 0,
+        content_index: 0,
+        delta: Buffer.from([1, 2]).toString('base64'),
+      });
+      send(connection.ws, {
+        type: 'response.output_audio_transcript.delta',
+        response_id: 'resp_1',
+        item_id: 'msg_1',
+        output_index: 0,
+        content_index: 0,
+        delta: 'Hello',
+      });
+      send(connection.ws, {
+        type: 'response.output_audio.delta',
+        response_id: 'resp_1',
+        item_id: 'msg_1',
+        output_index: 0,
+        content_index: 1,
+        delta: Buffer.from([3, 4]).toString('base64'),
+      });
+      send(connection.ws, {
+        type: 'response.done',
+        response: { id: 'resp_1', status: 'completed' },
+      });
     });
     servers.push(rig);
     const transcript: string[] = [];
@@ -195,8 +220,6 @@ describe('OpenAI Realtime TTS', () => {
     for await (const chunk of direct) chunks.push(chunk);
     expect(Buffer.concat(chunks)).toEqual(Buffer.from([1, 2, 3, 4]));
     expect(transcript.join('')).toBe('Hello');
-    await doneSent;
-    expect(earlyMessage).toBeNull();
     expect(connections[0]?.url).toBe('/v1/realtime?model=gpt-realtime-2.1-mini');
     expect(connections[0]?.headers.authorization).toBe(`Bearer ${KEY}`);
     expect(connections[0]?.messages.map((message) => message.type)).toEqual([
@@ -215,29 +238,23 @@ describe('OpenAI Realtime TTS', () => {
       type: 'response.create',
       response: { conversation: 'none', output_modalities: ['audio'] },
     });
+    expect(connections[0]?.messages[0]).toMatchObject({
+      session: {
+        reasoning: { effort: 'minimal' },
+      },
+    });
     expect(rig.connections()).toBe(1);
     await vi.waitFor(() => expect(rig.clients()).toBe(0));
   });
 
   it('uses the provider defaults, fallback voice, clamped speed, prompt and exact events', async () => {
-    let release: () => void = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let updatedSent = false;
-    let early: string | null = null;
     let itemText = '';
     let sessionPayload: Record<string, unknown> = {};
     const dedicated = await startWs((connection, event) => {
       if (event.type === 'session.update') {
         sessionPayload = event.session as Record<string, unknown>;
-        void gate.then(() => {
-          updatedSent = true;
-          send(connection.ws, sessionUpdated(event));
-        });
-        return;
+        send(connection.ws, sessionUpdated(event));
       }
-      if (!updatedSent) early = String(event.type);
       if (event.type === 'conversation.item.create') {
         const item = event.item as { content: { text: string }[] };
         itemText = item.content[0]?.text ?? '';
@@ -248,30 +265,25 @@ describe('OpenAI Realtime TTS', () => {
     });
     servers.push(dedicated);
     const provider = createOpenAiProvider({ openai: { baseUrl: dedicated.baseUrl } });
-    const pending = collect(
+    const chunks = await collect(
       provider.synthesize(
         'Turn the lights on.',
         new AbortController().signal,
         settings({ 'tts.voice': 'nova', 'tts.speed': 2, 'tts.instructions': 'Speak softly.' }),
       ),
     );
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(early).toBeNull();
-    release();
-    const chunks = await pending;
     expect(Buffer.concat(chunks)).toEqual(Buffer.from([7, 8]));
-    expect(early).toBeNull();
     expect(itemText).toContain('Turn the lights on.');
     expect(sessionPayload).toMatchObject({
       type: 'realtime',
       output_modalities: ['audio'],
       audio: { output: { format: { type: 'audio/pcm', rate: 24000 }, voice: 'shimmer', speed: 1.5 } },
+      reasoning: { effort: 'minimal' },
     });
     expect(String(sessionPayload.instructions)).toContain('text-to-speech reader');
     expect(String(sessionPayload.instructions)).toContain('Speak softly.');
     expect(String(sessionPayload.instructions)).toContain('never answer it');
     expect(String(sessionPayload.instructions)).toContain('<tts_');
-    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(dedicated.connections()).toBe(1);
     await vi.waitFor(() => expect(dedicated.clients()).toBe(0));
   });
@@ -296,14 +308,15 @@ describe('OpenAI Realtime TTS', () => {
       voice: 'marin',
       speed: 1,
       instructions: '',
-      timeoutMs: 1000,
+      timeoutMs: 60,
       text: 'Slow consumer.',
       signal: new AbortController().signal,
     });
     const first = await stream.next();
     expect(first.value).toEqual(Buffer.from([1, 1]));
     await sent;
-    await new Promise((resolve) => setTimeout(resolve, 1150));
+    const sentAt = performance.now();
+    await vi.waitFor(() => expect(performance.now() - sentAt).toBeGreaterThan(80));
     const rest: Buffer[] = [];
     for await (const chunk of stream) rest.push(chunk);
     expect(Buffer.concat(rest)).toEqual(Buffer.from([2, 2]));
@@ -656,5 +669,322 @@ describe('OpenAI Realtime TTS', () => {
     expect(beta).toEqual([Buffer.alloc(200, 2)]);
     expect(rig.connections()).toBe(2);
     await vi.waitFor(() => expect(rig.clients()).toBe(0));
+  });
+
+  it('adds reasoning minimal only for documented reasoning Realtime models', async () => {
+    const cases: [string, boolean][] = [
+      ['gpt-realtime-2.1-mini', true],
+      ['gpt-realtime-2.1', true],
+      ['gpt-realtime-2', true],
+      ['gpt-realtime-1.5', false],
+      ['gpt-realtime-custom', false],
+    ];
+    for (const [model, expected] of cases) {
+      let payload: Record<string, unknown> = {};
+      const rig = await startWs((connection, event) => {
+        if (event.type === 'session.update') {
+          payload = event.session as Record<string, unknown>;
+          send(connection.ws, sessionUpdated(event));
+        }
+        if (event.type === 'response.create') sendAudio(connection.ws, 'resp_reason', [Buffer.from([1])]);
+      });
+      servers.push(rig);
+      const provider = createOpenAiProvider({ openai: { baseUrl: rig.baseUrl } });
+      const chunks = await collect(
+        provider.synthesize('Reasoning.', new AbortController().signal, settings({ 'tts.model': model })),
+      );
+      expect(chunks).toEqual([Buffer.from([1])]);
+      if (expected) expect(payload.reasoning).toEqual({ effort: 'minimal' });
+      else expect(payload).not.toHaveProperty('reasoning');
+      await vi.waitFor(() => expect(rig.clients()).toBe(0));
+    }
+  });
+
+  it('fails when session.updated does not match, an error arrives, or the response ends before confirmation', async () => {
+    const mismatchRig = await startWs((connection, event) => {
+      if (event.type === 'session.update') {
+        const updated = sessionUpdated(event);
+        const session = updated.session as { audio: { output: { voice: string } } };
+        session.audio.output.voice = 'echo';
+        send(connection.ws, updated);
+      }
+      if (event.type === 'response.create') {
+        sendAudio(connection.ws, 'resp_mismatch', [Buffer.from([7])]);
+      }
+    });
+    servers.push(mismatchRig);
+    const mismatch = await collectResult(
+      createOpenAiProvider({ openai: { baseUrl: mismatchRig.baseUrl } }).synthesize(
+        'Wrong settings.',
+        new AbortController().signal,
+        settings(),
+      ),
+    );
+    expect(mismatch.chunks).toEqual([]);
+    expect(mismatch.error?.message).toMatch(/did not apply the requested session settings/);
+    await vi.waitFor(() => expect(mismatchRig.clients()).toBe(0));
+
+    let pipelineMessages: string[] = [];
+    const errorRig = await startWs((connection, event) => {
+      if (event.type === 'response.create') {
+        pipelineMessages = connection.messages.map((message) => String(message.type));
+        send(connection.ws, {
+          type: 'error',
+          error: { type: 'invalid_request_error', code: 'bad', message: 'Bad session' },
+        });
+      }
+    });
+    servers.push(errorRig);
+    const errored = await collectResult(
+      synthesizeOpenAiRealtime({
+        apiKey: KEY,
+        baseUrl: errorRig.baseUrl,
+        model: 'gpt-realtime-2.1-mini',
+        voice: 'marin',
+        speed: 1,
+        instructions: '',
+        timeoutMs: 20_000,
+        text: 'Error event.',
+        signal: new AbortController().signal,
+      }),
+    );
+    expect(errored.chunks).toEqual([]);
+    expect(errored.error?.message).toMatch(/Bad session/);
+    expect(pipelineMessages).toEqual(['session.update', 'conversation.item.create', 'response.create']);
+    await vi.waitFor(() => expect(errorRig.clients()).toBe(0));
+
+    const earlyRig = await startWs((connection, event) => {
+      if (event.type === 'response.create') {
+        send(connection.ws, {
+          type: 'response.done',
+          response: { id: 'resp_early', status: 'completed' },
+        });
+      }
+    });
+    servers.push(earlyRig);
+    const early = await collectResult(
+      synthesizeOpenAiRealtime({
+        apiKey: KEY,
+        baseUrl: earlyRig.baseUrl,
+        model: 'gpt-realtime-2.1-mini',
+        voice: 'marin',
+        speed: 1,
+        instructions: '',
+        timeoutMs: 20_000,
+        text: 'Early done.',
+        signal: new AbortController().signal,
+      }),
+    );
+    expect(early.chunks).toEqual([]);
+    expect(early.error?.message).toMatch(/before the session was confirmed/);
+    await vi.waitFor(() => expect(earlyRig.clients()).toBe(0));
+  });
+
+  it('pre-opens one idle spare and uses it for the first synthesize', async () => {
+    const rig = await startWs((connection, event) => {
+      if (event.type === 'session.update') send(connection.ws, sessionUpdated(event));
+      if (event.type === 'response.create') sendAudio(connection.ws, 'resp_spare', [Buffer.from([3, 3])]);
+    });
+    servers.push(rig);
+    const provider = createOpenAiProvider({ openai: { baseUrl: rig.baseUrl } }, { spareTtlMs: 5000 });
+    const warm = provider.warmUp(settings());
+    expect(warm).toMatchObject({ kind: 'openai-realtime' });
+    await vi.waitFor(() => expect(rig.opened()).toHaveLength(1));
+    const connection = rig.opened()[0] as TestConnection;
+    await vi.waitFor(() => expect(connection.ws.readyState).toBe(WsWebSocket.OPEN));
+    expect(connection.messages).toEqual([]);
+
+    const chunks = await collect(
+      provider.synthesize('Hello.', new AbortController().signal, settings(), warm),
+    );
+    expect(chunks).toEqual([Buffer.from([3, 3])]);
+    expect(rig.opened()).toHaveLength(1);
+    expect(connection.messages.map((message) => message.type)).toEqual([
+      'session.update',
+      'conversation.item.create',
+      'response.create',
+    ]);
+    expect(connection.messages[0]).toMatchObject({
+      session: {
+        audio: { output: { voice: 'marin' } },
+        reasoning: { effort: 'minimal' },
+      },
+    });
+    await vi.waitFor(() => expect(rig.clients()).toBe(0));
+  });
+
+  it('never shares one spare between two calls', async () => {
+    const rig = await startWs((connection, event) => {
+      if (event.type === 'session.update') send(connection.ws, sessionUpdated(event));
+      if (event.type === 'response.create') {
+        const item = connection.messages.find((message) => message.type === 'conversation.item.create') as
+          | { item?: { content?: { text?: string }[] } }
+          | undefined;
+        const text = item?.item?.content?.[0]?.text ?? '';
+        sendAudio(connection.ws, 'resp_shared', [Buffer.from([text.includes('Alpha') ? 1 : 2])]);
+      }
+    });
+    servers.push(rig);
+    const provider = createOpenAiProvider({ openai: { baseUrl: rig.baseUrl } }, { spareTtlMs: 5000 });
+    const warm = provider.warmUp(settings());
+    await vi.waitFor(() => expect(rig.opened()).toHaveLength(1));
+    const [alpha, beta] = await Promise.all([
+      collect(provider.synthesize('Alpha', new AbortController().signal, settings(), warm)),
+      collect(provider.synthesize('Beta', new AbortController().signal, settings(), warm)),
+    ]);
+    expect(alpha).toEqual([Buffer.from([1])]);
+    expect(beta).toEqual([Buffer.from([2])]);
+    expect(rig.opened()).toHaveLength(2);
+    await vi.waitFor(() => expect(rig.clients()).toBe(0));
+  });
+
+  it('closes a spare when the turn ends and after its idle lifetime', async () => {
+    const rig = await startWs((connection, event) => {
+      if (event.type === 'session.update') send(connection.ws, sessionUpdated(event));
+    });
+    servers.push(rig);
+    const provider = createOpenAiProvider({ openai: { baseUrl: rig.baseUrl } }, { spareTtlMs: 200 });
+    const warm = provider.warmUp(settings());
+    await vi.waitFor(() => expect(rig.clients()).toBe(1));
+    warm?.close();
+    await vi.waitFor(() => expect(rig.clients()).toBe(0));
+    expect(rig.opened()[0]?.messages).toEqual([]);
+
+    const expiring = provider.warmUp(settings());
+    await vi.waitFor(() => expect(rig.clients()).toBe(1));
+    await vi.waitFor(() => expect(rig.clients()).toBe(0), { timeout: 1000 });
+    expect(rig.opened()).toHaveLength(2);
+    expect(rig.opened()[1]?.messages).toEqual([]);
+    expiring?.close();
+  });
+
+  it('closes a spare when the key or model changes and opens a fresh socket', async () => {
+    const rig = await startWs((connection, event) => {
+      if (event.type === 'session.update') send(connection.ws, sessionUpdated(event));
+      if (event.type === 'response.create') sendAudio(connection.ws, 'resp_key', [Buffer.from([4])]);
+    });
+    servers.push(rig);
+    const provider = createOpenAiProvider({ openai: { baseUrl: rig.baseUrl } }, { spareTtlMs: 5000 });
+    const warm = provider.warmUp(settings());
+    await vi.waitFor(() => expect(rig.opened()).toHaveLength(1));
+    const chunks = await collect(
+      provider.synthesize(
+        'New key.',
+        new AbortController().signal,
+        settings({ 'openai.apiKey': 'sk-other-key' }),
+        warm,
+      ),
+    );
+    expect(chunks).toEqual([Buffer.from([4])]);
+    expect(rig.opened()).toHaveLength(2);
+    expect(rig.opened()[0]?.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(rig.opened()[1]?.headers.authorization).toBe('Bearer sk-other-key');
+    await rig.opened()[0]?.closed;
+    await vi.waitFor(() => expect(rig.clients()).toBe(0));
+
+    const modelRig = await startWs((connection, event) => {
+      if (event.type === 'session.update') send(connection.ws, sessionUpdated(event));
+      if (event.type === 'response.create') sendAudio(connection.ws, 'resp_model', [Buffer.from([5])]);
+    });
+    servers.push(modelRig);
+    const modelProvider = createOpenAiProvider(
+      { openai: { baseUrl: modelRig.baseUrl } },
+      { spareTtlMs: 5000 },
+    );
+    const modelWarm = modelProvider.warmUp(settings());
+    await vi.waitFor(() => expect(modelRig.opened()).toHaveLength(1));
+    const modelChunks = await collect(
+      modelProvider.synthesize(
+        'New model.',
+        new AbortController().signal,
+        settings({ 'tts.model': 'gpt-realtime-2.1' }),
+        modelWarm,
+      ),
+    );
+    expect(modelChunks).toEqual([Buffer.from([5])]);
+    expect(modelRig.opened()).toHaveLength(2);
+    expect(modelRig.opened()[1]?.url).toBe('/v1/realtime?model=gpt-realtime-2.1');
+    await modelRig.opened()[0]?.closed;
+    await vi.waitFor(() => expect(modelRig.clients()).toBe(0));
+  });
+
+  it('silently falls back to a fresh socket when the spare is dead or its handshake fails', async () => {
+    const deadRig = await startWs((connection, event) => {
+      if (event.type === 'session.update') send(connection.ws, sessionUpdated(event));
+      if (event.type === 'response.create') sendAudio(connection.ws, 'resp_dead', [Buffer.from([6])]);
+    });
+    servers.push(deadRig);
+    const deadProvider = createOpenAiProvider({ openai: { baseUrl: deadRig.baseUrl } }, { spareTtlMs: 5000 });
+    const deadWarm = deadProvider.warmUp(settings());
+    await vi.waitFor(() => expect(deadRig.opened()).toHaveLength(1));
+    deadRig.opened()[0]?.ws.terminate();
+    await vi.waitFor(() => expect(deadRig.clients()).toBe(0));
+    const deadChunks = await collect(
+      deadProvider.synthesize('Dead spare.', new AbortController().signal, settings(), deadWarm),
+    );
+    expect(deadChunks).toEqual([Buffer.from([6])]);
+    expect(deadRig.opened()).toHaveLength(2);
+    await vi.waitFor(() => expect(deadRig.clients()).toBe(0));
+
+    const failedRig = await startWs(
+      (connection, event) => {
+        if (event.type === 'session.update') send(connection.ws, sessionUpdated(event));
+        if (event.type === 'response.create') sendAudio(connection.ws, 'resp_failed', [Buffer.from([7])]);
+      },
+      { beforeUpgrade: (attempt) => attempt > 1 },
+    );
+    servers.push(failedRig);
+    const failedProvider = createOpenAiProvider(
+      { openai: { baseUrl: failedRig.baseUrl } },
+      { spareTtlMs: 5000 },
+    );
+    const failedWarm = failedProvider.warmUp(settings());
+    await vi.waitFor(() => expect(failedRig.attempts()).toBe(1));
+    const failedChunks = await collect(
+      failedProvider.synthesize('Failed spare.', new AbortController().signal, settings(), failedWarm),
+    );
+    expect(failedChunks).toEqual([Buffer.from([7])]);
+    expect(failedRig.attempts()).toBe(2);
+    expect(failedRig.opened()).toHaveLength(1);
+    await vi.waitFor(() => expect(failedRig.clients()).toBe(0));
+  });
+
+  it('awaits a spare that is still connecting instead of opening a duplicate', async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<boolean>((resolve) => {
+      release = () => resolve(true);
+    });
+    const rig = await startWs(
+      (connection, event) => {
+        if (event.type === 'session.update') send(connection.ws, sessionUpdated(event));
+        if (event.type === 'response.create') sendAudio(connection.ws, 'resp_connecting', [Buffer.from([8])]);
+      },
+      { beforeUpgrade: () => gate },
+    );
+    servers.push(rig);
+    const provider = createOpenAiProvider({ openai: { baseUrl: rig.baseUrl } }, { spareTtlMs: 5000 });
+    const warm = provider.warmUp(settings());
+    await vi.waitFor(() => expect(rig.attempts()).toBe(1));
+    const pending = collect(
+      provider.synthesize('Still connecting.', new AbortController().signal, settings(), warm),
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(rig.attempts()).toBe(1);
+    release();
+    expect(await pending).toEqual([Buffer.from([8])]);
+    expect(rig.attempts()).toBe(1);
+    expect(rig.opened()).toHaveLength(1);
+    await vi.waitFor(() => expect(rig.clients()).toBe(0));
+  });
+
+  it('opens no spare for ElevenLabs, a custom speech route or a missing key', async () => {
+    const rig = await startWs(() => {});
+    servers.push(rig);
+    const provider = createOpenAiProvider({ openai: { baseUrl: rig.baseUrl } }, { spareTtlMs: 5000 });
+    expect(provider.warmUp(settings({ 'tts.provider': 'elevenlabs' }))).toBeNull();
+    expect(provider.warmUp(settings({ 'tts.model': 'my-tts' }))).toBeNull();
+    expect(provider.warmUp(settings({ 'openai.apiKey': null }))).toBeNull();
+    expect(rig.attempts()).toBe(0);
+    expect(rig.opened()).toEqual([]);
   });
 });
