@@ -43,6 +43,7 @@ export function KeyRepairDialog({
   const devices = useQuery({ ...devicesQueryOptions(POLL_MS), enabled: open });
   const [key, setKey] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const giveUpAt = useRef(0);
@@ -53,6 +54,7 @@ export function KeyRepairDialog({
     if (!open) {
       setKey('');
       setError(null);
+      setSaving(false);
       setChecking(false);
       giveUpAt.current = 0;
     }
@@ -91,14 +93,19 @@ export function KeyRepairDialog({
       setError('Enter the key.');
       return;
     }
-    setChecking(true);
+    setSaving(true);
     setError(null);
     // The clock starts before the request: the waiting effect must not treat
     // the time spent saving the key as "the Echo never answered".
     giveUpAt.current = Date.now() + WAIT_MS;
     try {
       await update.mutateAsync({ apiKey: value });
+      // Only start watching the link after the save: before it lands, the
+      // previous attempt's `invalid-key` is still the device's status.
+      setSaving(false);
+      setChecking(true);
     } catch (caught) {
+      setSaving(false);
       setChecking(false);
       setError(isApiError(caught) ? (caught.fields.apiKey ?? caught.message) : 'Could not save the key.');
     }
@@ -129,7 +136,7 @@ export function KeyRepairDialog({
               autoComplete="off"
               spellCheck={false}
               value={key}
-              disabled={checking}
+              disabled={saving || checking}
               aria-invalid={Boolean(error) || undefined}
               aria-describedby={error ? 'repair-key-error' : undefined}
               onChange={(event) => {
@@ -155,13 +162,13 @@ export function KeyRepairDialog({
             </a>
           </p>
           <div aria-live="polite" className="text-sm text-muted-foreground">
-            {checking && 'Checking the key with the Echo…'}
+            {(saving || checking) && 'Checking the key with the Echo…'}
           </div>
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={checking} className="w-full sm:w-auto">
+            <Button type="submit" disabled={saving || checking} className="w-full sm:w-auto">
               Use this key
             </Button>
           </div>

@@ -87,7 +87,15 @@ export function useUpdateDevice(id: number) {
   return useMutation({
     mutationFn: (input: DeviceUpdate) =>
       apiRequest<DeviceStatus>(`/api/devices/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
-    onSuccess: () => invalidateDeviceViews(queryClient, id),
+    onSuccess: (device) => {
+      // The PATCH response is the new link's status (e.g. `connecting` after a
+      // key change). Put it in the list before the refetch so watchers do not
+      // read the previous link's problem as the answer to this save.
+      queryClient.setQueryData<DeviceStatus[]>(devicesKeys.list, (devices) =>
+        devices?.map((candidate) => (candidate.id === device.id ? device : candidate)),
+      );
+      invalidateDeviceViews(queryClient, id);
+    },
   });
 }
 

@@ -11,27 +11,25 @@ import { KeyRepairDialog } from './KeyRepairDialog.tsx';
  */
 export function ProblemFix({ device }: { device: DeviceStatus }) {
   const [repairOpen, setRepairOpen] = useState(false);
+  const keyProblem = device.problem === 'encryption-required' || device.problem === 'invalid-key';
 
-  if (device.problem === 'encryption-required' || device.problem === 'invalid-key') {
-    return (
-      <>
+  return (
+    <>
+      {keyProblem && (
         <Button type="button" size="sm" variant="outline" onClick={() => setRepairOpen(true)}>
           Fix
         </Button>
-        <KeyRepairDialog device={device} open={repairOpen} onOpenChange={setRepairOpen} />
-      </>
-    );
-  }
-
-  if (device.problem === 'reply-address-missing') {
-    return (
-      <Button asChild size="sm" variant="outline">
-        <Link to="/settings" search={{ tab: 'general' }} hash="section-network">
-          Fix
-        </Link>
-      </Button>
-    );
-  }
-
-  return null;
+      )}
+      {device.problem === 'reply-address-missing' && (
+        <Button asChild size="sm" variant="outline">
+          <Link to="/settings" search={{ tab: 'general' }} hash="section-network">
+            Fix
+          </Link>
+        </Button>
+      )}
+      {/* Stay mounted across the transient `connecting` status the restarted
+          link reports, so the dialog keeps the key, error and check state. */}
+      <KeyRepairDialog device={device} open={repairOpen} onOpenChange={setRepairOpen} />
+    </>
+  );
 }

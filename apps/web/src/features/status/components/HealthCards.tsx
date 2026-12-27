@@ -34,12 +34,13 @@ function EchoCard({ device }: { device: DeviceStatus }) {
       <p className="text-base font-semibold">
         <StatusDot tone={connectionTone[device.state]}>{CONNECTION_LABELS[device.state]}</StatusDot>
       </p>
-      {device.problem && (
-        <div className="space-y-2">
+      {/* Always mounted: an open repair dialog must outlive the moment without a problem. */}
+      <div className={device.problem ? 'space-y-2' : 'hidden'}>
+        {device.problem && (
           <p className="text-sm font-medium text-destructive">{PROBLEM_LABELS[device.problem]}</p>
-          <ProblemFix device={device} />
-        </div>
-      )}
+        )}
+        <ProblemFix device={device} />
+      </div>
       <Row label="Address">{`${device.host}:${device.port}`}</Row>
       <Row label="Link">{device.encryption === 'noise' ? 'Encrypted (API key)' : 'Plaintext'}</Row>
       <Row label="Name">{device.info?.friendlyName || device.info?.name || device.nodeName || '–'}</Row>
