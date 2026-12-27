@@ -216,8 +216,7 @@ describe('OpenAI Realtime TTS', () => {
       response: { conversation: 'none', output_modalities: ['audio'] },
     });
     expect(rig.connections()).toBe(1);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(rig.clients()).toBe(0);
+    await vi.waitFor(() => expect(rig.clients()).toBe(0));
   });
 
   it('uses the provider defaults, fallback voice, clamped speed, prompt and exact events', async () => {
@@ -274,7 +273,7 @@ describe('OpenAI Realtime TTS', () => {
     expect(String(sessionPayload.instructions)).toContain('<tts_');
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(dedicated.connections()).toBe(1);
-    expect(dedicated.clients()).toBe(0);
+    await vi.waitFor(() => expect(dedicated.clients()).toBe(0));
   });
 
   it('does not time out a finished response when the consumer drains late', async () => {
@@ -308,7 +307,7 @@ describe('OpenAI Realtime TTS', () => {
     const rest: Buffer[] = [];
     for await (const chunk of stream) rest.push(chunk);
     expect(Buffer.concat(rest)).toEqual(Buffer.from([2, 2]));
-    expect(rig.clients()).toBe(0);
+    await vi.waitFor(() => expect(rig.clients()).toBe(0));
   });
 
   it('times out connect, first audio and idle gaps', async () => {
@@ -429,7 +428,7 @@ describe('OpenAI Realtime TTS', () => {
     await closed;
     expect(await cancelled).toEqual({ type: 'response.cancel', response_id: 'resp_abort' });
     await expect(stream.next()).rejects.toThrow(/barge-in/);
-    expect(rig.clients()).toBe(0);
+    await vi.waitFor(() => expect(rig.clients()).toBe(0));
   });
 
   it('reports errors, redacts the key, rejects failed/incomplete/dropped/empty responses', async () => {
@@ -656,7 +655,6 @@ describe('OpenAI Realtime TTS', () => {
     expect(alpha).toEqual([Buffer.alloc(100, 1)]);
     expect(beta).toEqual([Buffer.alloc(200, 2)]);
     expect(rig.connections()).toBe(2);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(rig.clients()).toBe(0);
+    await vi.waitFor(() => expect(rig.clients()).toBe(0));
   });
 });
