@@ -16,7 +16,7 @@
     "@cortecho/shared": "^0.1.0",
     "@hono/node-server": "^2.2.0",
     "@hono/zod-validator": "^0.9.2",
-    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/client": "2.6.0",
     "better-sqlite3": "^13.2.0",
     "bonjour-service": "1.4.4",
     "drizzle-orm": "^0.45.4",
