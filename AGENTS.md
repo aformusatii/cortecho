@@ -212,7 +212,8 @@ docs/                     user and contributor documentation
   No new code: the Add dialog and the form are generated from the catalog.
 - **Realtime API mode:** a new implementation next to `pipeline/providers/openai.ts`
   behind a `PIPELINE_MODE` setting; keep the turn-based pipeline as the
-  fallback. Needed before `gpt-4o-mini-tts` shuts down on 2027-01-06.
+  fallback. OpenAI *speech output* already uses the Realtime API
+  (`providers/openai-tts.ts`); this is about speech-to-speech turns.
 
 ## MCP connector invariants (do not break)
 
