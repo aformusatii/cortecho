@@ -258,6 +258,17 @@ dependency. The ESPHome protobuf subset, the Noise handshake (on
 `node:crypto`), VAD, WAV and resampling are hand-written. The runtime image needs `tzdata` for the POSIX
 time zone rule.
 
+Dependabot (`.github/dependabot.yml`) checks monthly and groups npm runtime
+minor/patch updates, npm development minor/patch updates, GitHub Actions and
+Docker minor/patch updates into single PRs, while majors open separately and
+security updates open immediately. PR titles pass `pr-title` and follow the
+release rules: `fix(deps)` for runtime/security, `chore(deps)` for dev-only and
+`ci` for actions. `@playwright/test` and the Playwright runner image are
+ignored because those pins move together by hand; `node` image majors and
+`@types/node` majors are ignored because Node upgrades are coordinated changes.
+`onboarding/*/package.json` have no lockfiles and are not watched. There is no
+auto-merge.
+
 ## Branding assets
 
 `apps/web/public/logo.svg` is the app mark and the source for `npm run icons`.
