@@ -71,6 +71,7 @@ export async function startFakeMcpServer({
   instructions = null,
   stateful = false,
   includeErrorTool = false,
+  registerTools,
 }: {
   port?: number;
   requireAuth?: boolean;
@@ -81,6 +82,8 @@ export async function startFakeMcpServer({
   stateful?: boolean;
   /** Register a `fail` tool that returns `isError: true`. */
   includeErrorTool?: boolean;
+  /** Replace the built-in test tools (used by the README screenshot servers). */
+  registerTools?: (server: McpServer) => void;
 } = {}): Promise<FakeMcpServer> {
   let base = '';
   const accessTokens = new Set<string>();
@@ -119,6 +122,10 @@ export async function startFakeMcpServer({
       { name: label, version: '1.0.0' },
       { instructions: serverInstructions ?? undefined },
     );
+    if (registerTools) {
+      registerTools(server);
+      return server;
+    }
     server.registerTool(
       'echo',
       {
