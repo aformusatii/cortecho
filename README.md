@@ -343,9 +343,8 @@ Report another model with the **Device report** issue template. Cortecho needs
   Echos with each other so only the nearest one answers.
 - **The web UI has no authentication.** Keep it on a trusted LAN or put a
   reverse proxy with login in front.
-- **`gpt-4o-mini-tts` shuts down on 2027-01-06.** No other model works on
-  OpenAI's speech endpoint. Add an ElevenLabs key and switch the voice
-  provider to ElevenLabs.
+- **OpenAI voice uses the Realtime API.** The default is
+  `gpt-realtime-2.1-mini`; ElevenLabs remains an alternative voice provider.
 - **No Bluetooth proxy and no event automations.** Those are the remaining
   Home Assistant parity gaps (a Bluetooth proxy has nothing to serve here, and
   the events are recorded and shown but trigger nothing).

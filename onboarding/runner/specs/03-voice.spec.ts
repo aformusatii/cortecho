@@ -45,7 +45,7 @@ const STT_PATH = {
   elevenlabs: '/elevenlabs/v1/speech-to-text',
 } as const;
 const TTS_PATH = {
-  openai: '/v1/audio/speech',
+  openai: '/v1/realtime',
   elevenlabs: '/elevenlabs/v1/text-to-speech/',
 } as const;
 
@@ -54,7 +54,10 @@ const NO_ELEVENLABS = 'ELEVENLABS_API_KEY_E2E is not set for a real run; the Ele
 function hasCall(calls: OpenAiCall[], provider: Provider, path: string): boolean {
   // includes, not endsWith: the ElevenLabs TTS path continues with the voice
   // id and /stream after the stage path.
-  return calls.some((call) => call.service === provider && call.status === 200 && call.path.includes(path));
+  return calls.some(
+    (call) =>
+      call.service === provider && (call.status === 200 || call.status === 101) && call.path.includes(path),
+  );
 }
 
 /** Zero crossings per second: twice the frequency of a pure tone. */

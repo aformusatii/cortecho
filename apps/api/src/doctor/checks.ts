@@ -6,6 +6,7 @@ import {
   ELEVENLABS_STT_MODELS,
   ELEVENLABS_TTS_MODELS,
   providerLabel,
+  resolveOpenAiTtsRoute,
   SETTING_DESCRIPTORS,
   type Settings,
 } from '@cortecho/shared';
@@ -120,20 +121,19 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     }
   }
 
-  const ttsModel = now.settings.tts.model;
   if (now.settings.tts.provider !== 'openai') {
     checks.push(check('TTS voice', 'pass', `ElevenLabs speaks with ${now.settings.tts.elevenlabsVoiceId}.`));
-  } else if (['tts-1', 'tts-1-hd', 'gpt-4o-mini-tts'].includes(ttsModel)) {
-    checks.push(
-      check(
-        'TTS model',
-        'warn',
-        `${ttsModel} is deprecated and shuts down on 2027-01-06, and no Speech API model replaces it.`,
-        'Plan the Realtime API mode (see the roadmap), or set the voice provider to ElevenLabs.',
-      ),
-    );
   } else {
-    checks.push(check('TTS model', 'pass', `${ttsModel} is configured.`));
+    checks.push(openAiTtsCheck(now.settings.tts, config.openai.baseUrl, 'TTS model'));
+  }
+  for (const device of devices) {
+    const echoSettings = settings.forDevice(device.id).settings;
+    const differs =
+      echoSettings.tts.provider !== now.settings.tts.provider ||
+      echoSettings.tts.model !== now.settings.tts.model ||
+      echoSettings.tts.voice !== now.settings.tts.voice;
+    if (!differs || echoSettings.tts.provider !== 'openai') continue;
+    checks.push(openAiTtsCheck(echoSettings.tts, config.openai.baseUrl, `TTS model (Echo "${device.name}")`));
   }
 
   checks.push(await replyCheck(now.settings.network.replyBaseUrl, devices, production, fetchImpl));
@@ -152,6 +152,34 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     generatedAt: new Date().toISOString(),
     checks,
   };
+}
+
+function openAiTtsCheck(tts: Settings['tts'], baseUrl: string | undefined, name: string): DoctorCheck {
+  const route = resolveOpenAiTtsRoute(baseUrl, tts);
+  const voiceNote = route.legacyVoice
+    ? ` Stored voice "${tts.voice}" is Speech-only; Realtime uses "${route.voice}".`
+    : '';
+  if (route.transport === 'realtime') {
+    const modelNote = route.legacyModel
+      ? `Stored model "${tts.model}" is retired; routed to "${route.model}" over the Realtime API.`
+      : `"${route.model}" uses the Realtime API.`;
+    const customNote = route.customBaseUrl
+      ? ' The custom OPENAI_BASE_URL server must support /v1/realtime, or tts.model must name a model it serves on /v1/audio/speech.'
+      : '';
+    return check(
+      name,
+      route.legacyVoice ? 'warn' : 'pass',
+      `${modelNote}${voiceNote}${customNote}`,
+      route.legacyVoice
+        ? 'Pick one of the current Realtime voices to keep the stored value in step.'
+        : undefined,
+    );
+  }
+  return check(
+    name,
+    'pass',
+    `"${route.model}" uses /v1/audio/speech${route.customBaseUrl ? ' on the custom OPENAI_BASE_URL' : ''}.${voiceNote}`,
+  );
 }
 
 /**

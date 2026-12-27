@@ -61,7 +61,7 @@ test.describe('Announcements', { tag: '@integration' }, () => {
           expect(
             calls.some(
               (call) =>
-                call.service === 'openai' && call.status === 200 && call.path.includes('/v1/audio/speech'),
+                call.service === 'openai' && call.status === 101 && call.path.includes('/v1/realtime'),
             ),
           ).toBe(true);
           await page.goto('/');

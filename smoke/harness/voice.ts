@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveOpenAiTtsRoute } from '@cortecho/shared';
 import OpenAI, { toFile } from 'openai';
 import { LinearResampler, parseWav, pcmToWav } from '../../apps/api/src/pipeline/audio.ts';
+import { synthesizeOpenAiRealtime } from '../../apps/api/src/pipeline/providers/openai-tts.ts';
 // One helper for both suites: the integration runner (its own image) and the
 // production smoke harness (this host) rewrite the same streamed reply header.
 import { withRealWavLengths } from '../../onboarding/runner/lib/wav.ts';
@@ -95,16 +97,38 @@ export class OwnerVoice {
 
   /** OpenAI TTS as 16 kHz mono s16le PCM (the API yields 24 kHz). */
   private async synthesize(text: string): Promise<Buffer> {
-    const response = await this.client.audio.speech.create({
+    const route = resolveOpenAiTtsRoute(this.env.SMOKE_OPENAI_BASE_URL, {
       model: this.env.SMOKE_TTS_MODEL,
       voice: this.env.SMOKE_TTS_VOICE,
-      input: text,
-      response_format: 'pcm',
-      ...(this.env.SMOKE_TTS_INSTRUCTIONS ? { instructions: this.env.SMOKE_TTS_INSTRUCTIONS } : {}),
+      speed: 1,
     });
     const chunks: Buffer[] = [];
-    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-      chunks.push(Buffer.from(chunk));
+    if (route.transport === 'realtime') {
+      for await (const chunk of synthesizeOpenAiRealtime({
+        apiKey: this.env.SMOKE_OPENAI_API_KEY,
+        baseUrl: this.env.SMOKE_OPENAI_BASE_URL,
+        model: route.model,
+        voice: route.voice,
+        speed: route.speed,
+        instructions: this.env.SMOKE_TTS_INSTRUCTIONS ?? '',
+        timeoutMs: 20_000,
+        text,
+        signal: AbortSignal.timeout(30_000),
+        customBaseUrl: route.customBaseUrl,
+      })) {
+        chunks.push(chunk);
+      }
+    } else {
+      const response = await this.client.audio.speech.create({
+        model: route.model,
+        voice: route.voice,
+        input: text,
+        response_format: 'pcm',
+        ...(route.model.startsWith('tts-1') ? {} : { instructions: this.env.SMOKE_TTS_INSTRUCTIONS ?? '' }),
+      });
+      for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+        chunks.push(Buffer.from(chunk));
+      }
     }
     return new LinearResampler(OPENAI_PCM_RATE, MIC_RATE).push(Buffer.concat(chunks));
   }

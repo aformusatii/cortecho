@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { resolveOpenAiTtsRoute } from '@cortecho/shared';
 import { serve } from '@hono/node-server';
 import { createApp } from './app.ts';
 import { loadConfig } from './config.ts';
@@ -145,15 +146,18 @@ for (const provider of missingProviders(settings.current().settings)) {
   );
 }
 const currentSettings = settings.current().settings;
-const ttsModel = currentSettings.tts.model;
-if (
-  currentSettings.tts.provider === 'openai' &&
-  ['tts-1', 'tts-1-hd', 'gpt-4o-mini-tts'].includes(ttsModel)
-) {
-  log.warn(
-    `TTS model "${ttsModel}" shuts down on 2027-01-06 and has no Speech API replacement; ` +
-      'the Realtime API mode is on the roadmap. The current model still works until then.',
-  );
+if (currentSettings.tts.provider === 'openai') {
+  const ttsRoute = resolveOpenAiTtsRoute(config.openai.baseUrl, currentSettings.tts);
+  if (ttsRoute.legacyModel) {
+    log.warn(
+      `TTS model "${currentSettings.tts.model}" is retired; speaking with "${ttsRoute.model}" over the Realtime API.`,
+    );
+  }
+  if (ttsRoute.legacyVoice) {
+    log.warn(
+      `TTS voice "${currentSettings.tts.voice}" is not a Realtime voice; speaking with "${ttsRoute.voice}".`,
+    );
+  }
 }
 if (devicesRepository.count() === 0) log.warn('No Echo is configured: add one with POST /api/devices');
 log.info(

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isPrivateIpv4 } from './ip.ts';
+import { OPENAI_REALTIME_TTS_MODEL, OPENAI_TTS_VOICES } from './openai-tts.ts';
 
 // ---------------------------------------------------------------------------
 // The single description of every setting: the API validates with it and the
@@ -119,21 +120,6 @@ export type ReasoningEffortSetting = (typeof REASONING_EFFORTS)[number];
 
 export const FOLLOW_UP_MODES = ['tool', 'question', 'always', 'never'] as const;
 export type FollowUpMode = (typeof FOLLOW_UP_MODES)[number];
-
-const ttsVoices = [
-  'alloy',
-  'ash',
-  'ballad',
-  'coral',
-  'echo',
-  'fable',
-  'marin',
-  'nova',
-  'onyx',
-  'sage',
-  'shimmer',
-  'verse',
-] as const;
 
 const localeOptions = ['en-GB', 'en-US', 'ro-MD', 'ro-RO', 'ru-RU', 'de-DE', 'fr-FR'] as const;
 
@@ -491,9 +477,9 @@ const settings: readonly SettingDescriptor[] = [
     key: 'tts.model',
     section: 'voice',
     label: 'Text-to-speech model',
-    help: 'The OpenAI model that speaks this Echo’s answers.',
+    help: 'The OpenAI model that speaks this Echo’s answers. On api.openai.com, pre-Realtime models (tts-1, tts-1-hd, gpt-4o-mini-tts and its snapshots) are retired and are spoken with gpt-realtime-2.1-mini instead. With a custom OPENAI_BASE_URL, only gpt-realtime-* models use the Realtime WebSocket; other names use /v1/audio/speech.',
     schema: z.string().min(1).max(100),
-    default: 'gpt-4o-mini-tts',
+    default: OPENAI_REALTIME_TTS_MODEL,
     control: 'combobox',
     suggestFrom: 'openai-models',
     perEcho: true,
@@ -505,11 +491,11 @@ const settings: readonly SettingDescriptor[] = [
     key: 'tts.voice',
     section: 'voice',
     label: 'Voice',
-    help: 'The OpenAI voice every Echo uses unless it has its own.',
+    help: 'The OpenAI voice every Echo uses unless it has its own. Stored fable, nova and onyx play as ballad, shimmer and ash on the Realtime API.',
     schema: z.string().min(1).max(50),
     default: 'marin',
     control: 'combobox',
-    options: ttsVoices,
+    options: OPENAI_TTS_VOICES,
     perEcho: true,
     applies: 'next-turn',
     showWhen: { key: 'tts.provider', equals: 'openai' },
@@ -561,7 +547,7 @@ const settings: readonly SettingDescriptor[] = [
     key: 'tts.speed',
     section: 'voice',
     label: 'Speed',
-    help: 'Speaking rate. Below 1 is slower, above 1 faster. ElevenLabs accepts 0.7 to 1.2; other values are clamped for it.',
+    help: 'Speaking rate. Below 1 is slower, above 1 faster. OpenAI is clamped to 1.5 and ElevenLabs to 0.7 to 1.2.',
     schema: z.number().min(0.5).max(2),
     min: 0.5,
     max: 2,
@@ -577,7 +563,7 @@ const settings: readonly SettingDescriptor[] = [
     key: 'tts.instructions',
     section: 'voice',
     label: 'Voice instructions',
-    help: 'How the OpenAI voice should sound (tone, pace, warmth). Not supported by the older tts-1 models; ElevenLabs has no equivalent.',
+    help: 'Style guidance for the OpenAI voice (tone, pace, warmth). It changes only how the voice sounds, never the words read. ElevenLabs has no equivalent.',
     schema: z.string().max(1000),
     maxLength: 1000,
     default: 'Speak clearly, warmly and at a natural pace.',

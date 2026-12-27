@@ -1,9 +1,12 @@
-import type { Settings } from '@cortecho/shared';
+import { resolveOpenAiTtsRoute, type Settings } from '@cortecho/shared';
 import OpenAI, { toFile } from 'openai';
 import type { Config } from '../../config.ts';
 import type { CreateResponse } from '../agent.ts';
 import { pcmToWav } from '../audio.ts';
 import { NotConfiguredError, type OpenAiVoice, PCM_SAMPLE_RATE } from '../services.ts';
+import { redactOpenAiKey, synthesizeOpenAiRealtime } from './openai-tts.ts';
+
+export { synthesizeOpenAiRealtime } from './openai-tts.ts';
 
 /**
  * The OpenAI side of a turn: speech-to-text, the streamed Responses call and
@@ -111,23 +114,47 @@ export function createOpenAiProvider(config: Pick<Config, 'openai'>): OpenAiVoic
 
     sampleRate: PCM_SAMPLE_RATE,
     async *synthesize(text, signal, current) {
-      const response = await clientFor(current).audio.speech.create(
-        {
-          model: current.tts.model,
-          voice: current.tts.voice,
-          input: text,
-          response_format: 'pcm',
-          speed: current.tts.speed,
-          // `instructions` is not supported by tts-1 / tts-1-hd.
-          ...(current.tts.model.startsWith('tts-1') ? {} : { instructions: current.tts.instructions }),
-        },
-        requestOptions(current, signal),
-      );
-      if (!response.body) throw new Error('TTS response has no body');
-      // The body streams while OpenAI is still generating, so playback can
-      // start after the first chunk instead of after the whole answer.
-      for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-        yield Buffer.from(chunk);
+      const apiKey = current.openai.apiKey;
+      if (!apiKey) throw new NotConfiguredError('openai');
+      const route = resolveOpenAiTtsRoute(baseURL, current.tts);
+      if (route.transport === 'realtime') {
+        yield* synthesizeOpenAiRealtime({
+          apiKey,
+          baseUrl: baseURL,
+          model: route.model,
+          voice: route.voice,
+          speed: route.speed,
+          instructions: current.tts.instructions,
+          timeoutMs: current.openai.timeoutMs,
+          text,
+          signal,
+          customBaseUrl: route.customBaseUrl,
+        });
+        return;
+      }
+      try {
+        const response = await clientFor(current).audio.speech.create(
+          {
+            model: route.model,
+            voice: route.voice,
+            input: text,
+            response_format: 'pcm',
+            speed: route.speed,
+            // `instructions` is not supported by tts-1 / tts-1-hd.
+            ...(route.model.startsWith('tts-1') ? {} : { instructions: current.tts.instructions }),
+          },
+          requestOptions(current, signal),
+        );
+        if (!response.body) throw new Error('TTS response has no body');
+        // The body streams while OpenAI is still generating, so playback can
+        // start after the first chunk instead of after the whole answer.
+        for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+          yield Buffer.from(chunk);
+        }
+      } catch (error) {
+        // Redact in place: the error keeps its type (abort, HTTP status).
+        if (error instanceof Error) error.message = redactOpenAiKey(error.message, apiKey);
+        throw error;
       }
     },
 

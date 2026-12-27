@@ -2,6 +2,7 @@ import {
   askRequestSchema,
   type Health,
   type HealthStage,
+  resolveOpenAiTtsRoute,
   type SayResult,
   type Settings,
   sayRequestSchema,
@@ -58,7 +59,10 @@ export function buildHealth(runtime: VoiceRuntime): Health {
       configured: hasOpenAiKey,
       sttModel: settings.stt.model,
       agentModel: settings.agent.model,
-      ttsModel: settings.tts.model,
+      ttsModel:
+        settings.tts.provider === 'openai'
+          ? resolveOpenAiTtsRoute(runtime.config.openai.baseUrl, settings.tts).model
+          : settings.tts.model,
     },
     providers: {
       ...globalStages,

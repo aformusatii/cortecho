@@ -71,9 +71,11 @@ test.describe('Settings page', () => {
     await expect(voice).toHaveValue('marin');
     await page.getByRole('button', { name: 'Show all Voice options' }).click();
     const options = page.getByRole('listbox', { name: 'Voice options' }).getByRole('option');
-    await expect(options).toHaveCount(12);
+    await expect(options).toHaveCount(10);
     await expect(options.filter({ hasText: 'alloy' })).toBeVisible();
     await expect(options.filter({ hasText: 'verse' })).toBeVisible();
+    await expect(options.filter({ hasText: 'cedar' })).toBeVisible();
+    await expect(options.filter({ hasText: 'nova' })).toHaveCount(0);
 
     // The chevron toggles the list without clearing or changing the value.
     await page.getByRole('button', { name: 'Show all Voice options' }).click();

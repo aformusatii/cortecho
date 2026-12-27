@@ -37,7 +37,7 @@ has no authentication).
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`, `silent` |
 | `REPLY_AUDIO_TTL_MS` | `120000` | How long a reply URL stays valid |
 | `DISCOVERY_EXTRA_TARGETS` | *(none)* | Comma-separated `host:port` additions to the network scan (an Echo on another subnet, tests). The scan only connects to private IPv4 addresses |
-| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible server (proxies, local models). The key and models stay in Settings; the server must implement the Responses API, streaming speech and audio transcription |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible server (proxies, local models). The key and models stay in Settings; the server must implement the Responses API and audio transcription, and either the Realtime WebSocket at `/v1/realtime` (required by the default `gpt-realtime-2.1-mini`) or `/v1/audio/speech` for the model you set in `tts.model` |
 | `ELEVENLABS_BASE_URL` | `https://api.elevenlabs.io` | ElevenLabs-compatible server (proxies, tests). The key and voice/model choices stay in Settings; the paths are the API's own (`/v1/…`, `/v2/…`) |
 | `DEBUG_AUDIO_DIR` | *(unset)* | Save each utterance as a WAV (your voice!). Debug only |
 | `DEBUG_AUDIO_KEEP` | `20` | Number of recordings kept |
@@ -147,7 +147,7 @@ per-Echo list edited on the Echo's **Connectors** tab (hidden from Tuning).
 | `connectors.disabled` | Disabled connectors | `[]` | — | yes |
 | `connectors.confirmWindowS` | Confirmation window | `60` | — | no |
 | `tts.provider` | Text-to-speech provider | `openai` | — | yes |
-| `tts.model` | Text-to-speech model | `gpt-4o-mini-tts` | `TTS_MODEL` | yes |
+| `tts.model` | Text-to-speech model | `gpt-realtime-2.1-mini` | `TTS_MODEL` | yes |
 | `tts.voice` | Voice | `marin` | `TTS_VOICE` | yes |
 | `tts.elevenlabsModel` | ElevenLabs model | `eleven_flash_v2_5` | — | yes |
 | `tts.elevenlabsVoiceId` | ElevenLabs voice | `JBFqnCBsd6RMkjVDRZzb` | — | yes |
@@ -214,12 +214,15 @@ Details that matter:
 - **One version counter** covers global and per-Echo changes. A form carries
   the version it loaded; a save from another tab gets `409` and offers to
   reapply.
-- **`tts.speed`** is shared. OpenAI accepts the whole range; ElevenLabs accepts
-  0.7 to 1.2, so values outside that are clamped for an ElevenLabs voice.
-- **`tts.model`** defaults to `gpt-4o-mini-tts`. OpenAI shuts down its speech
-  models on **2027-01-06**, and no other model works on that endpoint. To keep
-  speaking, add an ElevenLabs key in **Settings → Providers** and switch the
-  voice provider to ElevenLabs.
+- **`tts.speed`** is shared. OpenAI accepts up to 1.5 and ElevenLabs 0.7 to
+  1.2; values outside each provider's range are clamped for that provider.
+- **`tts.model`** defaults to `gpt-realtime-2.1-mini`, spoken through the
+  Realtime WebSocket. On api.openai.com, stored retired Speech API models
+  (`tts-1`, `tts-1-hd`, `gpt-4o-mini-tts` and its snapshots) are routed to
+  `gpt-realtime-2.1-mini` automatically. A custom `OPENAI_BASE_URL` server
+  must support `/v1/realtime` for that default; if it only serves a model on
+  `/v1/audio/speech`, set `tts.model` to that model. Stored voices `fable`,
+  `nova` and `onyx` play as `ballad`, `shimmer` and `ash` on the Realtime API.
 - **ElevenLabs voice ids** can be picked by name from the account's voices, or
   from ElevenLabs' default voices when the key cannot list the account (with a
   browser sample), or pasted; `JBFqnCBsd6RMkjVDRZzb` is the premade "George".

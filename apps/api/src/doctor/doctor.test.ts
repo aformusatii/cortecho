@@ -195,6 +195,42 @@ describe('runDoctor', () => {
     }
   });
 
+  it('reports the effective OpenAI TTS route for retired and custom models', async () => {
+    const ctx = createTestRuntime();
+    try {
+      ctx.settings.apply({ 'tts.model': 'gpt-4o-mini-tts', 'tts.voice': 'nova' }, ctx.settings.version);
+      const report = await runDoctor({
+        config: ctx.runtime.config,
+        settings: ctx.settings,
+        devices: [],
+        production: false,
+        env: {},
+        fetchImpl: async () => new Response('{}', { status: 200 }),
+      });
+      const check = report.checks.find((entry) => entry.name === 'TTS model');
+      expect(check?.status).toBe('warn');
+      expect(check?.detail).toContain('gpt-realtime-2.1-mini');
+      expect(check?.detail).toContain('shimmer');
+
+      const custom = await runDoctor({
+        config: {
+          ...ctx.runtime.config,
+          openai: { ...ctx.runtime.config.openai, baseUrl: 'http://gw:8080/v1' },
+        },
+        settings: ctx.settings,
+        devices: [],
+        production: false,
+        env: {},
+        fetchImpl: async () => new Response('{}', { status: 200 }),
+      });
+      const customCheck = custom.checks.find((entry) => entry.name === 'TTS model');
+      expect(customCheck?.status).toBe('pass');
+      expect(customCheck?.detail).toContain('/v1/audio/speech');
+    } finally {
+      ctx.sqlite.close();
+    }
+  });
+
   it('warns when one Echo overrides the provider but its key is missing', async () => {
     const ctx = createTestRuntime({
       devices: [
