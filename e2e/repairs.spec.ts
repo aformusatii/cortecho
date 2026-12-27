@@ -81,7 +81,8 @@ test.describe('Repairs', () => {
         if (health.devices.length > 0) resolveTransient();
       });
       await servedTransient;
-      await expect(card.getByText('The Echo has an API key: add the key to this Echo')).toBeHidden();
+      // By text, not by role: the open modal hides the page from the roles.
+      await expect(page.getByText('The Echo has an API key: add the key to this Echo')).toHaveCount(0);
 
       await expect(dialog).toBeVisible();
       await expect(input).toHaveValue('draft-key');
