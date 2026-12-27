@@ -22,4 +22,6 @@ Amazon.com, Inc.
   and releases, adding a tool.
 - [Stage deploy script](deploy/README.md): `cortecho-deploy` for a stage folder.
 - [HTTP API](docs/http-api.md): devices, discovery, setup, connectors, error shape.
+- [Home Assistant parity](docs/home-assistant-parity.md): what Home Assistant
+  does with hassmic, and how Cortecho matches it.
 - [Set up with an agent](docs/setup-with-an-agent.md): a page for a coding agent.
