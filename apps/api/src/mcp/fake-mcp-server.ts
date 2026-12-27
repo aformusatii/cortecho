@@ -50,6 +50,7 @@ export async function startFakeMcpServer({
   label = 'fake-mcp',
   instructions = null,
   stateful = false,
+  includeErrorTool = false,
 }: {
   port?: number;
   requireAuth?: boolean;
@@ -58,6 +59,8 @@ export async function startFakeMcpServer({
   instructions?: string | null;
   /** Keep sessions open so the server can send list_changed notifications. */
   stateful?: boolean;
+  /** Register a `fail` tool that returns `isError: true`. */
+  includeErrorTool?: boolean;
 } = {}): Promise<FakeMcpServer> {
   let base = '';
   const accessTokens = new Set<string>();
@@ -137,6 +140,24 @@ export async function startFakeMcpServer({
         return { content: [{ type: 'text', text: 'finally' }] };
       },
     );
+    if (includeErrorTool) {
+      server.registerTool(
+        'fail',
+        {
+          title: 'Fail',
+          description: 'Always returns an error result.',
+          inputSchema: z.object({}),
+          annotations: { readOnlyHint: true },
+        },
+        async () => {
+          calls.push({ tool: 'fail', arguments: {} });
+          return {
+            isError: true,
+            content: [{ type: 'text', text: 'permission denied by the server' }],
+          };
+        },
+      );
+    }
     server.registerTool(
       'inject',
       {
