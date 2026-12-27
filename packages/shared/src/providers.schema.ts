@@ -77,8 +77,7 @@ export type ProviderKeyCheckCode = (typeof PROVIDER_KEY_CHECK_CODES)[number];
  * then names what the optional lists need. Speech and transcription work.
  */
 export type ProviderKeyCheckResult =
-  | { ok: true; missingPermissions?: string[] }
-  | { ok: false; code: ProviderKeyCheckCode };
+  { ok: true; missingPermissions?: string[] } | { ok: false; code: ProviderKeyCheckCode };
 
 /** POST /api/settings/voice-sample: the draft voice plus an optional phrase. */
 export const DEFAULT_VOICE_SAMPLE_TEXT = 'Hi, this is how I will sound.';

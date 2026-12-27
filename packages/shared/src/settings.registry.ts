@@ -64,14 +64,7 @@ export const ELEVENLABS_STT_MODELS = ['scribe_v3', 'scribe_v2'] as const;
 export const DEFAULT_ELEVENLABS_VOICE_ID = 'JBFqnCBsd6RMkjVDRZzb';
 
 export type SettingControl =
-  | 'text'
-  | 'textarea'
-  | 'number'
-  | 'slider'
-  | 'select'
-  | 'combobox'
-  | 'tags'
-  | 'switch';
+  'text' | 'textarea' | 'number' | 'slider' | 'select' | 'combobox' | 'tags' | 'switch';
 
 export type SettingUnit = 'ms' | 's' | 'dB' | '×' | 'tokens' | 'chars';
 

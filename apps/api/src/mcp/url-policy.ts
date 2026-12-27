@@ -13,14 +13,7 @@ import { isIP } from 'node:net';
 export const ECHO_PORTS: ReadonlySet<number> = new Set([26053, 28929, 28931, 16700]);
 
 export type UrlRefusal =
-  | 'not-a-url'
-  | 'scheme'
-  | 'public-http'
-  | 'link-local'
-  | 'unspecified'
-  | 'multicast'
-  | 'echo-port'
-  | 'dns';
+  'not-a-url' | 'scheme' | 'public-http' | 'link-local' | 'unspecified' | 'multicast' | 'echo-port' | 'dns';
 
 export type UrlPolicyResult = { ok: true; url: URL } | { ok: false; reason: UrlRefusal; message: string };
 
