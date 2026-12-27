@@ -66,10 +66,21 @@ export type Agent = {
   reset(session: AgentSession): void;
 };
 
+/** A pre-opened connection for one turn's first TTS call; closed when the turn ends. */
+export type TtsWarmUp = {
+  readonly kind: string;
+  close(): void;
+};
+
 export type TextToSpeech = {
   /** Sample rate of the PCM that `synthesize` yields. */
   readonly sampleRate: number;
-  synthesize(text: string, signal: AbortSignal, settings: Settings): AsyncIterable<Buffer>;
+  synthesize(
+    text: string,
+    signal: AbortSignal,
+    settings: Settings,
+    warmUp?: TtsWarmUp | null,
+  ): AsyncIterable<Buffer>;
 };
 
 /** One provider's audio stages, as the dispatcher uses them. */
@@ -78,7 +89,7 @@ export type ProviderVoice = {
   readonly sampleRate: number;
   synthesize: TextToSpeech['synthesize'];
   configured(settings: Settings): boolean;
-  warmUp(settings: Settings): void;
+  warmUp(settings: Settings): TtsWarmUp | null | undefined;
 };
 
 /** OpenAI also does thinking (the streamed Responses call). */
@@ -100,7 +111,7 @@ export type VoiceServices = {
    * Opens the connection to the AI services ahead of the first request of a
    * turn (called at the wake word). Never throws.
    */
-  warmUp?: (settings: Settings) => void;
+  warmUp?: (settings: Settings) => TtsWarmUp | null | undefined;
 };
 
 export class NotConfiguredError extends Error {

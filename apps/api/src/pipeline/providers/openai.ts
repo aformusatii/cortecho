@@ -3,8 +3,13 @@ import OpenAI, { toFile } from 'openai';
 import type { Config } from '../../config.ts';
 import type { CreateResponse } from '../agent.ts';
 import { pcmToWav } from '../audio.ts';
-import { NotConfiguredError, type OpenAiVoice, PCM_SAMPLE_RATE } from '../services.ts';
-import { redactOpenAiKey, synthesizeOpenAiRealtime } from './openai-tts.ts';
+import { NotConfiguredError, type OpenAiVoice, PCM_SAMPLE_RATE, type TtsWarmUp } from '../services.ts';
+import {
+  createRealtimeSpare,
+  type RealtimeSpare,
+  redactOpenAiKey,
+  synthesizeOpenAiRealtime,
+} from './openai-tts.ts';
 
 export { synthesizeOpenAiRealtime } from './openai-tts.ts';
 
@@ -15,7 +20,10 @@ export { synthesizeOpenAiRealtime } from './openai-tts.ts';
  * it is a setting too. The key is only handed to the SDK: it is never logged
  * or stored anywhere else.
  */
-export function createOpenAiProvider(config: Pick<Config, 'openai'>): OpenAiVoice {
+export function createOpenAiProvider(
+  config: Pick<Config, 'openai'>,
+  options: { spareTtlMs?: number } = {},
+): OpenAiVoice {
   const baseURL = config.openai.baseUrl;
   let cached: { key: string; client: OpenAI } | null = null;
 
@@ -79,14 +87,30 @@ export function createOpenAiProvider(config: Pick<Config, 'openai'>): OpenAiVoic
    * this request leaves an open connection for the turn's first real one.
    * It carries no key; the 401 it gets is all it needs.
    */
-  const warmUp = (current: Settings): void => {
-    if (!current.openai.apiKey) return;
+  const warmUp = (current: Settings): TtsWarmUp | null => {
+    const apiKey = current.openai.apiKey;
+    if (!apiKey) return null;
     fetch(`${baseURL ?? 'https://api.openai.com/v1'}/models`, {
       method: 'HEAD',
       signal: AbortSignal.timeout(5000),
     })
       .then((response) => response.body?.cancel())
       .catch(() => {});
+    if (current.tts.provider !== 'openai') return null;
+    const route = resolveOpenAiTtsRoute(baseURL, current.tts);
+    if (route.transport !== 'realtime') return null;
+    try {
+      return createRealtimeSpare({
+        apiKey,
+        baseUrl: baseURL,
+        model: route.model,
+        timeoutMs: current.openai.timeoutMs,
+        ttlMs: options.spareTtlMs,
+      });
+    } catch {
+      // A spare is only an optimization; a bad base URL fails in synthesize.
+      return null;
+    }
   };
 
   return {
@@ -113,11 +137,12 @@ export function createOpenAiProvider(config: Pick<Config, 'openai'>): OpenAiVoic
     },
 
     sampleRate: PCM_SAMPLE_RATE,
-    async *synthesize(text, signal, current) {
+    async *synthesize(text, signal, current, warmUp) {
       const apiKey = current.openai.apiKey;
       if (!apiKey) throw new NotConfiguredError('openai');
       const route = resolveOpenAiTtsRoute(baseURL, current.tts);
       if (route.transport === 'realtime') {
+        const spare = warmUp?.kind === 'openai-realtime' ? (warmUp as RealtimeSpare) : null;
         yield* synthesizeOpenAiRealtime({
           apiKey,
           baseUrl: baseURL,
@@ -129,6 +154,7 @@ export function createOpenAiProvider(config: Pick<Config, 'openai'>): OpenAiVoic
           text,
           signal,
           customBaseUrl: route.customBaseUrl,
+          spare,
         });
         return;
       }

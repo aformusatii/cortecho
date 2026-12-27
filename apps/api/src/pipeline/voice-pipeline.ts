@@ -25,7 +25,13 @@ import { CHIME_SAMPLE_RATE, chimePcm } from './chime.ts';
 import type { PromptDevice } from './prompt-layers.ts';
 import type { ReplyAudio, ReplyAudioStore } from './reply-audio.ts';
 import { firstSentence, headThenRest } from './reply-speech.ts';
-import { missingProviders, NotConfiguredError, type VoiceServices } from './services.ts';
+import {
+  missingProviders,
+  NotConfiguredError,
+  type TextToSpeech,
+  type TtsWarmUp,
+  type VoiceServices,
+} from './services.ts';
 
 const log = createLogger('pipeline');
 
@@ -161,6 +167,8 @@ type ActiveTurn = import('@cortecho/shared').SearchDisplay & {
   followUp: boolean;
   /** The snapshot this turn runs with, taken when it started. */
   settings: Settings;
+  /** One pre-opened Realtime TTS socket for this turn, if the wake word opened one. */
+  warmTts: TtsWarmUp | null;
   /** The tools offered for this turn, frozen at its start. */
   toolSet: ToolSet;
   settingsVersion: number;
@@ -239,10 +247,12 @@ export class VoicePipeline {
     if (current && !current.finished) {
       if (current.handedOver) {
         // A new run means playback is over (a follow-up) or was cut by the wake word.
+        current.warmTts?.close();
         this.playbackWaiter?.(true);
       } else {
         // The wake word / button again while we were busy: the new run wins.
         log.info('new run while busy, dropping the current turn');
+        current.warmTts?.close();
         current.silenced = true;
         current.abort.abort(new Error('superseded by a new request'));
       }
@@ -255,6 +265,7 @@ export class VoicePipeline {
     if (!turn || turn.finished) return; // e.g. stop() after our own ERROR: already over
     log.info('the Echo aborted the run');
     turn.silenced = true;
+    turn.warmTts?.close();
     if (turn.handedOver) {
       this.playbackWaiter?.(false);
       return;
@@ -269,6 +280,7 @@ export class VoicePipeline {
     if (turn && !turn.finished) {
       log.warn('echo disconnected mid-turn, aborting it');
       turn.silenced = true;
+      turn.warmTts?.close();
       turn.abort.abort(new Error('echo disconnected'));
       if (turn.phase === 'listening') this.finish(turn, 'aborted', 'echo disconnected');
     }
@@ -334,7 +346,7 @@ export class VoicePipeline {
       return;
     }
     // The user is about to speak for a few seconds: time to open the connection.
-    this.options.services.warmUp?.(settings);
+    turn.warmTts = this.options.services.warmUp?.(settings) ?? null;
     turn.deadline = setTimeout(() => {
       log.warn('listening took too long (the mic stream stalled?)');
       this.endListening(turn, turn.vad?.speechHeard ? 'speech' : 'no-speech', 'wall-clock-listen-deadline');
@@ -586,7 +598,6 @@ export class VoicePipeline {
    * before a tool call is not the answer.
    */
   private earlyReply(turn: ActiveTurn) {
-    const { services } = this.options;
     const discard = new AbortController();
     const signal = AbortSignal.any([turn.abort.signal, discard.signal]);
     let started: { head: string; audio: ReplyAudio; giveRest: (rest: string) => void } | null = null;
@@ -610,7 +621,7 @@ export class VoicePipeline {
           head,
           giveRest,
           audio: this.startReply(
-            headThenRest(services.tts, head, rest, signal, turn.settings),
+            headThenRest(this.ttsForTurn(turn), head, rest, signal, turn.settings),
             turn.settings,
           ),
         };
@@ -787,12 +798,14 @@ export class VoicePipeline {
     listenMs: number | null,
     prepared: ReplyAudio | null = null,
   ): Promise<boolean> {
-    const { services } = this.options;
     turn.phase = 'speaking';
     this.state = 'speaking';
     const reply =
       prepared ??
-      this.startReply(services.tts.synthesize(text, turn.abort.signal, turn.settings), turn.settings);
+      this.startReply(
+        this.ttsForTurn(turn).synthesize(text, turn.abort.signal, turn.settings),
+        turn.settings,
+      );
     try {
       await reply.ready(turn.settings.reply.prebufferMs);
       turn.abort.signal.throwIfAborted();
@@ -820,6 +833,17 @@ export class VoicePipeline {
     } finally {
       this.releaseReply(reply);
     }
+  }
+
+  /** The TTS service for one turn, carrying its one pre-opened socket (if any). */
+  private ttsForTurn(turn: ActiveTurn): TextToSpeech {
+    const tts = this.options.services.tts;
+    const warm = turn.warmTts;
+    if (!warm) return tts;
+    return {
+      sampleRate: tts.sampleRate,
+      synthesize: (text, signal, settings) => tts.synthesize(text, signal, settings, warm),
+    };
   }
 
   /** Serves TTS audio (`stream`, at the TTS service's sample rate) as this device's current reply. */
@@ -1087,6 +1111,7 @@ export class VoicePipeline {
    */
   stop(): void {
     const turn = this.turn;
+    turn?.warmTts?.close();
     if (turn && !turn.finished) {
       turn.silenced = true;
       turn.abort.abort(new Error('device stopped'));
@@ -1132,6 +1157,7 @@ export class VoicePipeline {
       handedOver: false,
       silenced: false,
       settings: snapshot.settings,
+      warmTts: null,
       settingsVersion: snapshot.version,
       toolSet: this.options.tools.snapshot({ settings: snapshot.settings, deviceId: this.options.deviceId }),
       sessionKey,
@@ -1144,6 +1170,8 @@ export class VoicePipeline {
 
   private finish(turn: ActiveTurn, outcome: TurnOutcome, error?: string): Turn {
     turn.finished = true;
+    turn.warmTts?.close();
+    turn.warmTts = null;
     if (turn.deadline) clearTimeout(turn.deadline);
     if (this.turn === turn) {
       this.turn = null;

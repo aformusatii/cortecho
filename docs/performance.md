@@ -10,6 +10,9 @@ agent and TTS in a row. What keeps it short:
   a new one.
 - **The connection to OpenAI is opened at the wake word.** A cold connection
   costs about 200 ms and an idle one is closed after 15 to 30 s.
+- **The OpenAI Realtime voice connection is pre-opened at the wake word.**
+  When the turn routes OpenAI TTS over the Realtime API, one idle WebSocket
+  waits for the first reply and carries its session settings when used.
 - **The agent gets the date and time with every request**, so "what time is
   it" is one model request, not two with a tool call between them.
 - **TTS starts on the answer's first sentence** while the agent writes the

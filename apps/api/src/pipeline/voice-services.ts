@@ -38,17 +38,18 @@ export function createDispatchServices({
     },
     tts: {
       sampleRate: PCM_SAMPLE_RATE,
-      synthesize: (text, signal, current) =>
-        providerFor(current.tts.provider).synthesize(text, signal, current),
+      synthesize: (text, signal, current, warmUp) =>
+        providerFor(current.tts.provider).synthesize(text, signal, current, warmUp),
     },
     agent: new ResponsesAgent({ createResponse: openai.createResponse, tools }),
     isConfigured: (current) => missingProviders(current).length === 0,
     warmUp: (current) => {
       // The agent always uses OpenAI; ElevenLabs is warmed only when a stage does.
-      openai.warmUp(current);
+      const warm = openai.warmUp(current);
       if (current.stt.provider === 'elevenlabs' || current.tts.provider === 'elevenlabs') {
         elevenlabs.warmUp(current);
       }
+      return warm ?? null;
     },
   };
 }

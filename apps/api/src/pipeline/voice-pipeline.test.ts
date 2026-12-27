@@ -730,6 +730,47 @@ describe('voice turns', () => {
   });
 });
 
+describe('pre-opened voice connection', () => {
+  it('opens one spare on the wake turn, passes it to TTS, and closes it when the turn ends', async () => {
+    await setup();
+    await connected();
+    const handle = { kind: 'test', close: vi.fn() };
+    const warmUp = vi.fn(() => handle);
+    ctx.services.warmUp = warmUp;
+    const seen: unknown[] = [];
+    const original = ctx.services.tts.synthesize;
+    ctx.services.tts.synthesize = (text, signal, settings, warm) => {
+      seen.push(warm);
+      return original(text, signal, settings, warm);
+    };
+
+    await echo.runPipeline(syntheticSpeech());
+    await vi.waitFor(() => expect(ctx.pipeline.lastTurn?.outcome).toBe('answered'));
+
+    expect(warmUp).toHaveBeenCalledTimes(1);
+    expect(seen).toContain(handle);
+    expect(handle.close).toHaveBeenCalled();
+  });
+
+  it('closes the spare on stop and opens none for an announcement', async () => {
+    await setup();
+    await connected();
+    const handle = { kind: 'test', close: vi.fn() };
+    const warmUp = vi.fn(() => handle);
+    ctx.services.warmUp = warmUp;
+
+    await ctx.pipeline.say('Hello');
+    expect(warmUp).not.toHaveBeenCalled();
+    expect(handle.close).not.toHaveBeenCalled();
+
+    const run = echo.runPipeline(syntheticSpeech());
+    await vi.waitFor(() => expect(warmUp).toHaveBeenCalledTimes(1));
+    ctx.pipeline.stop();
+    expect(handle.close).toHaveBeenCalled();
+    await run;
+  });
+});
+
 describe('announcements (/say)', () => {
   it('announces with the reply URL and waits until the Echo played it; refuses while busy', async () => {
     await setup();
