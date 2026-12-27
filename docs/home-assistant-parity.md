@@ -1,7 +1,7 @@
 # Home Assistant parity: Echo settings, wake word and voice control
 
-**Status:** R1-R11 implemented on `feat/home-assistant-parity` (M1-M7);
-R12 (Bluetooth proxy) is out of scope (decision D2). **Rule:** [AGENTS.md, Home
+**Status:** R1-R11 merged in #11 (`0492b5c`) and live-verified by the
+owner; R12 (Bluetooth proxy) is out of scope (decision D2). **Rule:** [AGENTS.md, Home
 Assistant parity](../AGENTS.md#home-assistant-parity-the-goal-and-the-boundary).
 **Reference:** hassmic `src/hassmic/proto_esphome.c` at echo-dot-assist
 `2eebb42`. The code wins over this page; check it again before each milestone.
@@ -302,10 +302,10 @@ Each milestone is one PR, testable with `FakeEcho`, with docs updated
 
 | M | Scope | Done when |
 |---|---|---|
-| M1 | R1 entity model + read-only "Echo settings" tab | ✅ The Echo's entities and states appear in the UI (FakeEcho tests; deploy still to try) |
-| M2 | R2 wake word | ✅ The owner switches between "Computer" and "Alexa" from Cortecho (FakeEcho tests; deploy still to try) |
-| M3 | R3 + R4 + R5 (non-destructive buttons) | ✅ Mute, DND, volumes, equalizer, light and media player work from the UI (FakeEcho tests; deploy still to try) |
-| M4 | R5 restart/factory reset + R6 firmware | ✅ Confirm dialogs; install refused on plaintext links (FakeEcho tests; deploy still to try) |
-| M5 | R7 voice control + Expose list | ✅ "Turn on do not disturb" works by voice on the speaking Echo (FakeEcho and Playwright tests; smoke scenario added, not run; deploy still to try) |
-| M6 | R8 timers | ✅ "Set a timer for 5 minutes" rings on that Echo (FakeEcho, routes, tool and Playwright tests; smoke scenario added, not run; deploy still to try) |
-| M7 | R9 + R10 + R11 | ✅ Events log, whisper hint, Bluetooth messages spoken, arbitration key handoff, Drop In by voice and from the page, ring LEDs (FakeEcho, routes, tool and Playwright tests; deploy still to try) |
+| M1 | R1 entity model + read-only "Echo settings" tab | ✅ The Echo's entities and states appear in the UI (FakeEcho tests; merged in #11) |
+| M2 | R2 wake word | ✅ The owner switches between "Computer" and "Alexa" from Cortecho (FakeEcho tests; merged in #11) |
+| M3 | R3 + R4 + R5 (non-destructive buttons) | ✅ Mute, DND, volumes, equalizer, light and media player work from the UI (FakeEcho tests; merged in #11) |
+| M4 | R5 restart/factory reset + R6 firmware | ✅ Confirm dialogs; install refused on plaintext links (FakeEcho tests; merged in #11) |
+| M5 | R7 voice control + Expose list | ✅ "Turn on do not disturb" works by voice on the speaking Echo (FakeEcho and Playwright tests, smoke scenario; merged in #11) |
+| M6 | R8 timers | ✅ "Set a timer for 5 minutes" rings on that Echo (FakeEcho, routes, tool and Playwright tests, smoke scenario; merged in #11) |
+| M7 | R9 + R10 + R11 | ✅ Events log, whisper hint, Bluetooth messages spoken, arbitration key handoff, Drop In by voice and from the page, ring LEDs (FakeEcho, routes, tool and Playwright tests; merged in #11) |

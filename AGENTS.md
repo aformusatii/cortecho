@@ -143,6 +143,8 @@ apps/api/src/
   features/setup/         onboarding state (app_state) and the OpenAI check, /api/setup routes
   features/turns/         SQLite history (newest 1000)
   features/voice/         /api/turns, /api/say, /api/ask, /api/reply-audio
+  features/mcp/           MCP servers, OAuth, tool policies and try routes
+  mcp/                    MCP connections, manager, tool source, URL policy, OAuth
   doctor/                 read-only checks behind the CLI and GET /api/doctor
   pipeline/               services, agent, sessions, prompt layers, turn state machine
   pipeline/providers/     OpenAI (STT/TTS/Responses) and ElevenLabs (STT/TTS) implementations

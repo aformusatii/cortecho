@@ -104,6 +104,32 @@ describe('configuration documentation', () => {
     }
   });
 
+  it('matches the Per Echo column of the settings table with the registry', () => {
+    const docs = readFileSync(path.join(REPO_ROOT, 'docs/configuration.md'), 'utf8');
+    const lines = docs.split('\n');
+    const header = '| Key | Label | Default | Env (import only) | Per Echo |';
+    const start = lines.indexOf(header);
+    expect(start, 'settings table header').toBeGreaterThan(-1);
+    const documented = new Map<string, boolean>();
+    for (const line of lines.slice(start + 2)) {
+      if (!line.startsWith('|')) break;
+      const cells = line
+        .split('|')
+        .slice(1, -1)
+        .map((cell) => cell.trim());
+      expect(cells, line).toHaveLength(5);
+      const key = (cells[0] ?? '').replace(/^`|`$/g, '');
+      const perEcho = cells[4];
+      expect(['yes', 'no'], `${key}: Per Echo`).toContain(perEcho);
+      documented.set(key, perEcho === 'yes');
+    }
+    const registry = new Map(SETTING_DESCRIPTORS.map((descriptor) => [descriptor.key, descriptor.perEcho]));
+    expect([...documented.keys()].sort()).toEqual([...registry.keys()].sort());
+    for (const [key, perEcho] of registry) {
+      expect(documented.get(key), `${key}: Per Echo`).toBe(perEcho);
+    }
+  });
+
   it('keeps the example files limited to known variables', () => {
     loadConfig();
     const known = new Set([

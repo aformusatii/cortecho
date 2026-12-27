@@ -61,7 +61,7 @@ is done once.
   agent → natural voice.
 - **Pick the provider per stage**: speech-to-text and text-to-speech can each
   use OpenAI or ElevenLabs, in any combination: ElevenLabs Scribe or OpenAI
-  gpt-transcribe/Whisper for speech-to-text, ElevenLabs or OpenAI voices for
+  gpt-transcribe for speech-to-text, ElevenLabs or OpenAI voices for
   text-to-speech. Thinking stays on OpenAI.
 - **Hear the voice before saving**: browse the ElevenLabs voices of your
   account with a sample each, or press **Listen here** to hear the draft voice
@@ -210,9 +210,6 @@ things that cannot be settings (an OpenAI-compatible server, connectors), copy
 compose file and set only what you need. See [deployment](docs/deployment.md)
 and [configuration](docs/configuration.md).
 
-<!-- TODO: screenshot of the Discovered card on the Echos page (Add / Ignore),
-     once docs/screenshots has one with the card itself, not the open dialog. -->
-
 > **Important:** behaviour settings live in `data/app.db` and are edited in the
 > UI (Settings, Echos, Setup). An environment file is imported into the
 > database only on a fresh start; changing those values later does nothing.
@@ -346,8 +343,9 @@ Report another model with the **Device report** issue template. Cortecho needs
   Echos with each other so only the nearest one answers.
 - **The web UI has no authentication.** Keep it on a trusted LAN or put a
   reverse proxy with login in front.
-- **`gpt-4o-mini-tts` shuts down on 2027-01-06.** Set a supported speech model
-  before then, or wait for the Realtime API mode.
+- **`gpt-4o-mini-tts` shuts down on 2027-01-06.** No other model works on
+  OpenAI's speech endpoint. Add an ElevenLabs key and switch the voice
+  provider to ElevenLabs.
 - **No Bluetooth proxy and no event automations.** Those are the remaining
   Home Assistant parity gaps (a Bluetooth proxy has nothing to serve here, and
   the events are recorded and shown but trigger nothing).

@@ -130,9 +130,9 @@ per-Echo list edited on the Echo's **Connectors** tab (hidden from Tuning).
 | `assistant.timeZone` | Time zone | `UTC` | `TZ` | no |
 | `assistant.sessionIdleMinutes` | Conversation idle time | `5` | `SESSION_IDLE_MINUTES` | no |
 | `assistant.apologyText` | Apology | `Sorry, something went wrong. Please try again.` | `APOLOGY_TEXT` | no |
-| `stt.provider` | Speech-to-text provider | `openai` | — | no |
-| `stt.model` | Speech-to-text model | `gpt-transcribe` | `STT_MODEL` | no |
-| `stt.elevenlabsModel` | ElevenLabs transcription model | `scribe_v3` | — | no |
+| `stt.provider` | Speech-to-text provider | `openai` | — | yes |
+| `stt.model` | Speech-to-text model | `gpt-transcribe` | `STT_MODEL` | yes |
+| `stt.elevenlabsModel` | ElevenLabs transcription model | `scribe_v3` | — | yes |
 | `stt.languages` | Languages | (auto) | `STT_LANGUAGES` | yes |
 | `stt.prompt` | Recognition hints | (empty) | `STT_PROMPT` | yes |
 | `stt.wakeSoundSkipMs` | Skip the Echo's wake sound when retrying | `650` | `STT_WAKE_SOUND_SKIP_MS` | no |
@@ -146,12 +146,12 @@ per-Echo list edited on the Echo's **Connectors** tab (hidden from Tuning).
 | `connectors.enabled` | Connected services | `true` | — | no |
 | `connectors.disabled` | Disabled connectors | `[]` | — | yes |
 | `connectors.confirmWindowS` | Confirmation window | `60` | — | no |
-| `tts.provider` | Text-to-speech provider | `openai` | — | no |
-| `tts.model` | Text-to-speech model | `gpt-4o-mini-tts` | `TTS_MODEL` | no |
+| `tts.provider` | Text-to-speech provider | `openai` | — | yes |
+| `tts.model` | Text-to-speech model | `gpt-4o-mini-tts` | `TTS_MODEL` | yes |
 | `tts.voice` | Voice | `marin` | `TTS_VOICE` | yes |
-| `tts.elevenlabsModel` | ElevenLabs model | `eleven_flash_v2_5` | — | no |
+| `tts.elevenlabsModel` | ElevenLabs model | `eleven_flash_v2_5` | — | yes |
 | `tts.elevenlabsVoiceId` | ElevenLabs voice | `JBFqnCBsd6RMkjVDRZzb` | — | yes |
-| `tts.elevenlabsStability` | ElevenLabs stability | `0.5` | — | no |
+| `tts.elevenlabsStability` | ElevenLabs stability | `0.5` | — | yes |
 | `tts.speed` | Speed | `1` | `TTS_SPEED` | yes |
 | `tts.instructions` | Voice instructions | `Speak clearly, warmly and at a natural pace.` | `TTS_INSTRUCTIONS` | yes |
 | `tts.outputRate` | Output sample rate | `0` | `TTS_OUTPUT_RATE` | no |
@@ -216,9 +216,10 @@ Details that matter:
   reapply.
 - **`tts.speed`** is shared. OpenAI accepts the whole range; ElevenLabs accepts
   0.7 to 1.2, so values outside that are clamped for an ElevenLabs voice.
-- **`tts.model`** defaults to `gpt-4o-mini-tts`, which OpenAI shuts down on
-  **2027-01-06**. Set a supported speech model before then, or set the voice
-  provider to ElevenLabs, or use the Realtime API work on the roadmap.
+- **`tts.model`** defaults to `gpt-4o-mini-tts`. OpenAI shuts down its speech
+  models on **2027-01-06**, and no other model works on that endpoint. To keep
+  speaking, add an ElevenLabs key in **Settings → Providers** and switch the
+  voice provider to ElevenLabs.
 - **ElevenLabs voice ids** can be picked by name from the account's voices, or
   from ElevenLabs' default voices when the key cannot list the account (with a
   browser sample), or pasted; `JBFqnCBsd6RMkjVDRZzb` is the premade "George".
