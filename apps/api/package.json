@@ -15,12 +15,12 @@
   "dependencies": {
     "@cortecho/shared": "^0.1.0",
     "@hono/node-server": "^2.2.0",
-    "@hono/zod-validator": "^0.9.2",
+    "@hono/zod-validator": "^0.9.3",
     "@modelcontextprotocol/client": "2.6.0",
     "better-sqlite3": "^13.2.0",
     "bonjour-service": "1.4.4",
     "drizzle-orm": "^0.45.4",
-    "hono": "^5.0.5",
+    "hono": "^5.0.6",
     "openai": "^7.82.1",
     "ws": "^8.23.4",
     "zod": "^4.6.7"
